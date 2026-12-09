@@ -13,12 +13,12 @@
 
 | # | Full Name | Student ID | Primary Contribution(s) |
 | :---: | :--- | :--- | :--- |
-| 1 | | | |
-| 2 | | | |
-| 3 | | | |
-| 4 | | | |
-| 5 | | | |
-| 6 | | | |
+| 1 | Ahmed Hossam | 91240074 | Phase 1: Hazards Handling |
+| 2 | Ahmed Badwy | 91240068 | |
+| 3 | Al-Baraa Mohamed | 91240168 | |
+| 4 | Omar Ibrahim | 91240489 | |
+| 5 | Badr Eldin Hossam | 91240205 | |
+| 6 | Anas Mohamed | 91240187 | |
 
 ---
 
@@ -57,7 +57,8 @@
 | `tb/programs/phase1_load_use.s` | 1-cycle load-use stall on `rs1`, `rs2`, both, & `sw` | Matches `golden_model.py` | PASS |
 | `tb/programs/phase1_wb_bypass.s` | 3-cycle WB-to-ID bypass + mixed hazard chain | Matches `golden_model.py` | PASS |
 
-* *(Insert Phase 1 `dump.vcd` waveform captures from `docs/` showing `fwd_a_sel`, `fwd_b_sel`, `stall_if`, `stall_id`, and `bubble_ex`.)*
+![Phase 1 Load-Use Hazard & Forwarding Waveform](Phase_1_Load_use_hazard_waveform.png)
+*Waveform (`tb/programs/phase1_load_use.s` in VaporView) showing 1-cycle load-use stalls (`stall_if`, `stall_id`, `bubble_ex` pulsing high, `idex_valid_q` dropping to `0` for the injected bubble) and `EX/MEM` (`1`) / `MEM/WB` (`2`) forwarding on `fwd_a_sel` and `fwd_b_sel`.*
 
 ### 1.3 Explicit AI Usage (Phase 1)
 * **Tool(s) Used:** Antigravity (Gemini)
