@@ -11,12 +11,16 @@
 // ============================================================
 `timescale 1ns/1ps
 
-module tb_core;
+module tb_core #(
+    parameter logic [31:0] TRAP_VECTOR = 32'h0000_0100
+);
 
   logic clk   = 1'b0;
   logic rst_n = 1'b0;
 
-  core_top dut (
+  core_top #(
+      .TRAP_VECTOR(TRAP_VECTOR)
+  ) dut (
       .clk  (clk),
       .rst_n(rst_n)
   );
@@ -27,6 +31,7 @@ module tb_core;
   string  program_hex;
   int     max_cycles;
   int     cycle_count = 0;
+  int     retired_instrs;
 
   initial begin
     if (!$value$plusargs("PROGRAM=%s", program_hex))
@@ -63,20 +68,31 @@ module tb_core;
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      // Held in reset: no trace logging
+      retired_instrs <= 0;
     end else if (dut.memwb_valid_q) begin
       if (dut.memwb_ctrl_q.is_ebreak) begin
         $fclose(trace_fd);
         $display("tb_core: EBREAK retired at PC=0x%08h after %0d cycles (%s)",
                  retire_pc, cycle_count, program_hex);
+        $display("tb_core: STATS cycles=%0d retired=%0d cpi=%0.3f branches=%0d mispreds=%0d mispred_rate=%0.2f%% traps=%0d last_mcause=%0d last_mepc=0x%08h",
+                 cycle_count, retired_instrs,
+                 (retired_instrs > 0) ? (real'(cycle_count) / real'(retired_instrs)) : 0.0,
+                 dut.branch_count_q, dut.branch_mispred_count_q,
+                 (dut.branch_count_q > 0)
+                   ? (100.0 * real'(dut.branch_mispred_count_q) / real'(dut.branch_count_q))
+                   : 0.0,
+                 dut.trap_count_q, dut.mcause_q, dut.mepc_q);
         $finish;
-      end else if (dut.memwb_ctrl_q.reg_write && (dut.memwb_rd_addr_q != 5'd0)) begin
-        $fdisplay(trace_fd, "%08h R %0d %08h",
-                  retire_pc, dut.memwb_rd_addr_q, dut.memwb_wb_data_q);
-      end else if (dut.memwb_ctrl_q.mem_write) begin
-        $fdisplay(trace_fd, "%08h M %08h %08h %0d",
-                  retire_pc, dut.memwb_store_addr_q, dut.memwb_store_data_q,
-                  dut.memwb_ctrl_q.mem_size);
+      end else begin
+        retired_instrs <= retired_instrs + 1;
+        if (dut.memwb_ctrl_q.reg_write && (dut.memwb_rd_addr_q != 5'd0)) begin
+          $fdisplay(trace_fd, "%08h R %0d %08h",
+                    retire_pc, dut.memwb_rd_addr_q, dut.memwb_wb_data_q);
+        end else if (dut.memwb_ctrl_q.mem_write) begin
+          $fdisplay(trace_fd, "%08h M %08h %08h %0d",
+                    retire_pc, dut.memwb_store_addr_q, dut.memwb_store_data_q,
+                    dut.memwb_ctrl_q.mem_size);
+        end
       end
     end
   end

@@ -171,6 +171,19 @@ def assemble(source: str):
         op = parts[0].lower()
         args = [a.strip() for a in parts[1].split(",")] if len(parts) > 1 else []
 
+        if op == ".org":
+            if len(args) != 1:
+                raise ValueError(f"Line {lineno}: .org expects a single address argument")
+            target_pc = int(args[0], 0)
+            if target_pc % 4 != 0:
+                raise ValueError(f"Line {lineno}: .org address 0x{target_pc:x} must be 4-byte aligned")
+            if target_pc < pc:
+                raise ValueError(f"Line {lineno}: .org address 0x{target_pc:x} is behind current PC 0x{pc:x}")
+            while pc < target_pc:
+                items.append((lineno, pc, "addi", ["x0", "x0", "0"]))
+                pc += 4
+            continue
+
         for eop, eargs in expand_pseudo(op, args):
             items.append((lineno, pc, eop, eargs))
             pc += 4

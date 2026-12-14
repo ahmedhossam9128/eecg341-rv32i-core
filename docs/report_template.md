@@ -14,7 +14,7 @@
 | # | Full Name | Student ID | Primary Contribution(s) |
 | :---: | :--- | :--- | :--- |
 | 1 | Ahmed Hossam | 91240074 | Phase 1: Hazards Handling |
-| 2 | Ahmed Badwy | 91240068 | |
+| 2 | Ahmed Badwy | 91240068 | Phase 2 (Part 1): Branches & Precise Exceptions |
 | 3 | Al-Baraa Mohamed | 91240168 | |
 | 4 | Omar Ibrahim | 91240489 | |
 | 5 | Badr Eldin Hossam | 91240205 | |
@@ -71,27 +71,40 @@
 ## 2. Phase 2: Exceptions & Branch Prediction
 
 ### 2.1 Design Summary
-* **Exceptions:** Explain how illegal instructions, `ECALL`, and misaligned memory accesses trigger precise pipeline flushes and PC redirect to your handler address.
-* **Branch Predictor:** Describe your `rtl/branch_predictor.sv` architecture (BHT size, 2-bit saturating counter FSM, BTB structure, and misprediction recovery).
+* **RV32I Branches (`rtl/id_stage.sv`, `rtl/ex_stage.sv`, `rtl/if_stage.sv`, `rtl/core_top.sv`):**
+  * Added decode support for opcode `7'b1100011` (`BEQ`, `BNE`, `BLT`, `BGE`, `BLTU`, `BGEU`) using `imm_b`, `ctrl.is_branch = 1'b1`, `ctrl.branch_funct3 = funct3`, and `ctrl.opa_sel = OP_A_PC`. Invalid branch `funct3` encodings (`3'b010`, `3'b011`) raise `ctrl.illegal`.
+  * Added a full signed/unsigned branch comparator in `rtl/ex_stage.sv` operating on forwarded operands (`rs1_fwd`, `rs2_fwd`), preserving Phase 1 `EX/MEM` & `MEM/WB` forwarding and load-use stalling into branch comparisons.
+  * Wired the `rtl/branch_predictor.sv` static not-taken stub cleanly through `IF` → `IF/ID` → `ID/EX` → `EX` with misprediction check `(actual_taken != pred_taken) || (actual_taken && (taken_target != pred_target))` so Part 2 (`phase2-predictor`) plugs directly into `rtl/branch_predictor.sv`.
+* **Precise Exceptions (`rtl/core_top.sv`, `rtl/if_stage.sv`, `rtl/id_stage.sv`, `rtl/rv32i_pkg.sv`):**
+  * All exceptions are detected in their originating stage and carried down the pipeline to a single commit point in the **MEM stage** (`trap_taken_mem`), guaranteeing precise program-order semantics:
+    * `IF`: Instruction address misaligned (`if_pc[1:0] != 2'b00`, `mcause = 0`).
+    * `ID`: Illegal instruction (`mcause = 2`) and `ECALL` (`mcause = 11`).
+    * `MEM`: Load address misaligned (`mcause = 4`) and store address misaligned (`mcause = 6`) for halfword (`addr[0] != 0`) and word (`addr[1:0] != 0`) accesses.
+  * On `trap_taken_mem`: `dmem` write-enable is suppressed (`valid = exmem_valid_q && !trap_taken_mem`), `MEM/WB` receives a bubble (faulting instruction never commits), `IF/ID`, `ID/EX`, and `EX/MEM` are flushed (squashing younger instructions and younger branches/exceptions), `if_stage` redirects `PC` to `TRAP_VECTOR = 32'h0000_0100`, and `mepc_q`, `mcause_q`, `mtval_q` record trap metadata.
+* **Branch Predictor (`rtl/branch_predictor.sv`):** *(To be completed in `phase2-predictor` — currently uses the static always not-taken stub.)*
 
 ### 2.2 Verification Testbenches, Test Cases & CPI Comparison
 | Test File (`.s`) | Target Scenario (Branch / Exception / Shadow) | Expected Behavior | Status (PASS/FAIL) |
 | :--- | :--- | :--- | :---: |
-| `tb/programs/sample_branch.s` | Loop branch (`BNE`) | `mem[4] == 15` | |
-| `tb/programs/...` | Exception inside branch shadow | No wrong-path retirement | |
+| `tb/programs/sample_branch.s` | Loop branch (`BNE`, sum 1..5) | `mem[4] == 15`, matches `golden_model.py` | PASS |
+| `tb/programs/phase2_all_branches.s` | All 6 RV32I branches (taken/NT, signed/unsigned, EX/MEM fwd, load-use → branch) | `mem[4] == 0x7FF`, no wrong-path writes | PASS |
+| `tb/programs/phase2_exceptions.s` | All 8 precise traps (`ECALL`, illegal opcode, illegal branch `funct3`, misaligned `LW`/`LH`/`SW`/`SH`, misaligned `IF` via `JALR`) | `traps == 8`, `dmem` & faulting `rd` uncorrupted | PASS |
+| `tb/programs/phase2_exc_branch_shadow.s` | Exceptions in taken-branch & `JAL` shadow, loop-exit target misaligned `LW`, older MEM trap vs. younger EX branch | `traps == 1` (only Case D, `mcause=4`), zero wrong-path retirement | PASS |
 
 **Static (Always Not-Taken) vs. Dynamic (2-Bit Predictor) Comparison:**
 
 | Benchmark | Predictor Type | Total Cycles | Retired Instrs | CPI | Misprediction Rate (%) |
 | :--- | :--- | :---: | :---: | :---: | :---: |
-| | Static Not-Taken | | | | |
-| | Dynamic 2-Bit + BTB | | | | |
+| `sample_branch.s` | Static Not-Taken | 31 | 19 | 1.632 | 80.00% (4/5) |
+| `sample_branch.s` | Dynamic 2-Bit + BTB | *(Part 2)* | *(Part 2)* | *(Part 2)* | *(Part 2)* |
 
 ### 2.3 Explicit AI Usage (Phase 2)
-* **Tool(s) Used:**
-* **Prompts / Questions Asked:** (e.g., corner-case exception-in-branch-shadow scenarios)
-* **AI Output Summary:**
-* **Verification & Corrections:** Which AI-proposed scenarios were actually reachable in your microarchitecture, and how did you verify them in simulation?
+* **Part 1 (Branches & Precise Exceptions — Ahmed Badwy):**
+  * **Tool(s) Used:** Antigravity (Gemini)
+  * **Prompts / Questions Asked:** Implementing RV32I branch decode/execute, MEM-stage precise exception handling, branch-shadow corner-case test generation, and wiring the static `branch_predictor.sv` stub for clean Part 2 handoff.
+  * **AI Output Summary:** Updated `rtl/rv32i_pkg.sv`, `rtl/if_stage.sv`, `rtl/id_stage.sv`, `rtl/ex_stage.sv`, `rtl/core_top.sv`, `sw/asm.py` (added `.org`), `tb/tb_core.sv`, and `Makefile`, and created `phase2_all_branches.s`, `phase2_exceptions.s`, and `phase2_exc_branch_shadow.s`.
+  * **Verification & Corrections:** Verified all 11 Phase 0–2 test programs against `sw/golden_model.py --trap-vector 0x100` (100% PASS, 0 mismatches), verified all 8 exception causes and branch-shadow squashing cases, and ensured `rtl/branch_predictor.sv` remains an unmodified static stub ready for Member 3.
+* **Part 2 (Branch Predictor — Member 3):** *(To be completed in `phase2-predictor`.)*
 
 ---
 

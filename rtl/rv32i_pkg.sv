@@ -34,6 +34,13 @@ package rv32i_pkg;
     OP_B_IMM
   } opb_sel_e;
 
+  // Phase 2: Standard RISC-V mcause exception codes
+  localparam logic [31:0] EXC_INSTR_MISALIGNED = 32'd0;
+  localparam logic [31:0] EXC_ILLEGAL_INSTR    = 32'd2;
+  localparam logic [31:0] EXC_LOAD_MISALIGNED  = 32'd4;
+  localparam logic [31:0] EXC_STORE_MISALIGNED = 32'd6;
+  localparam logic [31:0] EXC_ECALL            = 32'd11;
+
   // Decoded control signals for one instruction.
   // All-zero ('0) represents an inert pipeline bubble.
   typedef struct packed {
