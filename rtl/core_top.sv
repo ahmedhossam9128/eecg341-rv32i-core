@@ -7,6 +7,9 @@
 //   branch_predictor hookup (static not-taken stub until Part 2),
 //   and precise MEM-stage exceptions (ECALL, illegal, misaligned
 //   instr/load/store).
+// Phase 2 (Part 2 — Branch Predictor):
+//   2-bit saturating-counter BHT + tagged BTB (BP_EN=1 default,
+//   BP_EN=0 for static always not-taken CPI comparison).
 // Phase 3 (Part 1 — Memory Hierarchy: Caches):
 //   Configurable direct-mapped / 2-way set-associative I-Cache
 //   and D-Cache (with TLB stub hooks in IF and MEM stages),
@@ -20,6 +23,7 @@
 module core_top import rv32i_pkg::*; #(
     parameter logic [31:0] TRAP_VECTOR       = 32'h0000_0100,
     parameter int          BP_ENTRIES        = 64,
+    parameter bit          BP_EN             = 1,
     parameter bit          CACHE_EN          = 1,
     parameter int          ICACHE_SETS       = 16,
     parameter int          ICACHE_BLOCK_SIZE = 16,
@@ -64,9 +68,10 @@ module core_top import rv32i_pkg::*; #(
 
   assign if_exc_misaligned = (if_pc[1:0] != 2'b00);
 
-  // Uses static not-taken stub until Phase 2 Part 2 upgrades branch_predictor.sv
+  // 2-bit saturating-counter BHT + tagged BTB (BP_EN=0 -> static not-taken)
   branch_predictor #(
-      .ENTRIES(BP_ENTRIES)
+      .ENTRIES(BP_ENTRIES),
+      .BP_EN  (BP_EN)
   ) bp_inst (
       .clk          (clk),
       .rst_n        (rst_n),
