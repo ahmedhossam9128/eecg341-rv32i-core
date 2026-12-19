@@ -17,7 +17,7 @@
 | 2 | Ahmed Badwy | 91240068 | Phase 2 (Part 1): Branches & Precise Exceptions |
 | 3 | Al-Baraa Mohamed | 91240168 | |
 | 4 | Omar Ibrahim | 91240489 | Phase 2 (Part 2): 2-Bit BHT + Tagged BTB Branch Predictor |
-| 5 | Badr Eldin Hossam | 91240205 | |
+| 5 | Badr Eldin Hossam | 91240205 | Phase 3 (Part 1): I-Cache & D-Cache (DM / 2-Way LRU, Write-Back) |
 | 6 | Anas Mohamed | 91240187 | |
 
 ---
@@ -30,7 +30,8 @@
 
 ### 0.2 Verification Results & Waveforms
 * `make test PROGRAM=tb/programs/phase0_basic.s` **PASSED** on the unmodified starter RTL (`EBREAK` retired at `PC=0x00000088` after 38 cycles; 21 retirements matched `sw/golden_model.py`).
-* *(Insert Phase 0 `dump.vcd` waveform capture from `docs/` here.)*
+![Phase 0 Baseline 5-Stage Pipeline Waveform](Phase_0_Baseline_waveform.png)
+*Waveform (`tb/programs/phase0_basic.s`, rendered directly from Verilator 5.054 `dump.vcd`) tracing `PC=0x10` (`add x4, x1, x2` → `0x0c + 0x05 = 0x11`) cleanly across `IF` (`45–55 ns`) → `ID` (`55–65 ns`) → `EX` (`65–75 ns`, `ex_alu_result=0x11`) → `MEM` (`75–85 ns`) → `WB` (`85–95 ns`, `wb_rd_addr=4`, `wb_rd_data=0x11`) with zero stalls or flushes.*
 
 ### 0.3 Explicit AI Usage (Phase 0)
 * **Tool(s) Used:** Antigravity (Gemini)
@@ -174,7 +175,8 @@ All 16 tests (Phases 0–2 + 5 new Phase 3 tests) **PASSED (0 mismatches)** agai
 | `phase3_stall_hazards.s` | Stall + MEM/WB fwd, load-use, branch, trap | DM & 2-Way | 73.08% (19/7) | 50.00% (4/4/0) | 80 | 4.000 (vs 1.700) | *(TLB Part)* | PASS |
 
 * Key Takeaway: On the conflict-miss trace (`phase3_conflict.s`), upgrading from Direct-Mapped (`ASSOC=1`) to 2-Way Set-Associative (`ASSOC=2`, even at identical 256 B capacity with `DCACHE_SETS=8`) raises D-Cache hit rate from **0.00% → 96.15%**, eliminates all 26 dirty eviction write-backs, and reduces CPI from **4.962 → 1.648** (a **3.01× speedup**).
-* *(Insert waveform screenshots from `dump.vcd` showing a D-Cache miss stall `resp_ready == 0` with `S_WRITEBACK`/`S_REFILL` beats followed by `S_RESPOND`/hit, and TLB hit vs. miss once TLB is integrated.)*
+![Phase 3 D-Cache Miss, Write-Back, Refill & Hit Waveform](Phase_3_Cache_waveform.png)
+*Waveform (`tb/programs/phase3_subword_wb.s`, rendered directly from Verilator 5.054 `dump.vcd`, 2-Way LRU, 16 sets, 16 B block, `MEM_LATENCY=1`) showing a D-Cache miss stall (`resp_ready=0`, `mem_stall=1`) on `0x200` stepping through 4 `S_WRITEBACK` beats (`0x100..0x10c`, `wb_count: 0→1`), 4 `S_REFILL` beats (`0x200..0x20c`), and `S_RESPOND` (`resp_ready=1`, `miss_count: 2→3`), followed immediately by a D-Cache hit on `0x200` (`hit_count: 10→11`). (TLB hit/miss waveform to be added in the TLB part.)*
 
 ### 3.3 Explicit AI Usage (Phase 3)
 * **Cache Part:**
