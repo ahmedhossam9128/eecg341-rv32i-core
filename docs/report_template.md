@@ -125,7 +125,8 @@
   * On `phase2_exc_branch_shadow.s` Case C, the dynamic predictor speculatively predicts the loop-exit branch as taken into the misaligned `LW`, and `redirect_ex` cleanly squashes it before MEM — confirming `traps == 1` (only Case D) with zero spurious faults.
   * On short one-shot trap-handler sequences (`phase2_exceptions.s`), dynamic hysteresis adds extra loop-exit/direction-change mispredictions (`7 → 14`), illustrating the classic warm-up trade-off of dynamic predictors on tiny programs.
   * **Combined Phase 2 + Phase 3 Integration (`CACHE_EN=1`, 2-Way I/D-Cache):** Across all 20 tests, enabling both dynamic prediction and caches achieves **20/20 PASS** in both 2-way and direct-mapped cache modes — e.g., `phase3_spatial.s` improves from **373 → 295 cycles** (CPI `1.828 → 1.446`, mispred `92.00% → 14.00%`), `phase3_temporal.s` **230 → 204 cycles** (CPI `1.503 → 1.333`), and `phase3_conflict.s` (2-way) **173 → 155 cycles** (CPI `1.648 → 1.476`).
-* *(Insert Phase 2 `dump.vcd` waveform capture showing `bp_inst.bht`, `bp_inst.pred_taken`, `bp_inst.pred_target`, `redirect_ex`, and BHT transitions `01 → 10 → 11 → 10` on `phase2_bp_loop.s`.)*
+![Phase 2 Branch Predictor Waveform](Phase_2_Branch_Predictor_waveform.png)
+*Waveform (`tb/programs/phase2_bp_loop.s`, rendered directly from Verilator 5.054 `dump.vcd` with `BP_EN=1, ENTRIES=64, CACHE_EN=0`) showing: **(A)** cold Iteration 1 miss (`01 → 10`, BTB allocation, `redirect_ex=1`) followed by zero-penalty predicted-taken hits on Iterations 2–3 (`10 → 11 → 11`, steady-state loop CPI = 1.00); and **(B)** Iteration 19 hit followed by Iteration 20 exit misprediction (`11 → 10`, hysteresis preserved, clean flush to `PC=0x18`), totaling **2/20 mispredictions (10.00%)** vs. 19/20 (95.00%) static.*
 
 ### 2.3 Explicit AI Usage (Phase 2)
 * **Part 1 (Branches & Precise Exceptions — Ahmed Badwy):**
