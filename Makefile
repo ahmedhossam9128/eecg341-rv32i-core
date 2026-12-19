@@ -11,6 +11,10 @@ PROGRAM      ?= tb/programs/sample_hazards.s
 MAX_CYCLES   ?= 5000
 TRAP_VECTOR  ?= 0x100
 
+# Phase 2 branch predictor overrides (BP_EN=0 static NT, BP_EN=1 dynamic 2-bit BHT+BTB)
+BP_EN        ?= 1
+BP_ENTRIES   ?= 64
+
 # Phase 3 cache configuration overrides (pass on command line, e.g. DCACHE_ASSOC=1)
 CACHE_EN     ?= 1
 ICACHE_SETS  ?= 16
@@ -42,6 +46,7 @@ TB_SRCS  = tb/tb_core.sv
 VFLAGS = --binary --timing --trace --assert -Wall \
          --timescale 1ns/1ps \
          -Wno-DECLFILENAME -Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM \
+         -GBP_EN=$(BP_EN) -GBP_ENTRIES=$(BP_ENTRIES) \
          -GCACHE_EN=$(CACHE_EN) \
          -GICACHE_SETS=$(ICACHE_SETS) -GICACHE_ASSOC=$(ICACHE_ASSOC) \
          -GDCACHE_SETS=$(DCACHE_SETS) -GDCACHE_ASSOC=$(DCACHE_ASSOC) \

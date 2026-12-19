@@ -16,7 +16,7 @@
 | 1 | Ahmed Hossam | 91240074 | Phase 1: Hazards Handling |
 | 2 | Ahmed Badwy | 91240068 | Phase 2 (Part 1): Branches & Precise Exceptions |
 | 3 | Al-Baraa Mohamed | 91240168 | |
-| 4 | Omar Ibrahim | 91240489 | |
+| 4 | Omar Ibrahim | 91240489 | Phase 2 (Part 2): 2-Bit BHT + Tagged BTB Branch Predictor |
 | 5 | Badr Eldin Hossam | 91240205 | |
 | 6 | Anas Mohamed | 91240187 | |
 
@@ -81,7 +81,11 @@
     * `ID`: Illegal instruction (`mcause = 2`) and `ECALL` (`mcause = 11`).
     * `MEM`: Load address misaligned (`mcause = 4`) and store address misaligned (`mcause = 6`) for halfword (`addr[0] != 0`) and word (`addr[1:0] != 0`) accesses.
   * On `trap_taken_mem`: `dmem` write-enable is suppressed (`valid = exmem_valid_q && !trap_taken_mem`), `MEM/WB` receives a bubble (faulting instruction never commits), `IF/ID`, `ID/EX`, and `EX/MEM` are flushed (squashing younger instructions and younger branches/exceptions), `if_stage` redirects `PC` to `TRAP_VECTOR = 32'h0000_0100`, and `mepc_q`, `mcause_q`, `mtval_q` record trap metadata.
-* **Branch Predictor (`rtl/branch_predictor.sv`):** *(To be completed in `phase2-predictor` — currently uses the static always not-taken stub.)*
+* **Branch Predictor (`rtl/branch_predictor.sv`, `rtl/core_top.sv`, `tb/tb_core.sv`, `Makefile`):**
+  * Upgraded `rtl/branch_predictor.sv` from the static not-taken stub to a parameterized **64-entry 2-bit saturating-counter Branch History Table (BHT)** paired with a **direct-mapped tagged Branch Target Buffer (BTB)**, indexed by `PC[IDX_W+1:2]` (`PC[7:2]` for `ENTRIES = 64`), with `BP_EN` parameter toggle (`BP_EN=0` for static not-taken baseline, `BP_EN=1` default dynamic predictor).
+  * **2-Bit Saturating Counter FSM:** Resets to `2'b01` (Weakly Not-Taken), transitions across `00` (SNT) ↔ `01` (WNT) ↔ `10` (WT) ↔ `11` (ST), predicting taken when the MSB is `1` and the BTB tag matches.
+  * **Tagged BTB & Aliasing Protection:** Stores `valid`, `tag` (`PC[31:IDX_W+2]`), and 32-bit `target`. Predictions require `btb_valid[f_idx] && (btb_tag[f_idx] == f_tag) && bht[f_idx][1]`, preventing false-taken jumps on non-branch instructions or colliding branch indices. On a tag collision, a cold not-taken branch never evicts an active taken entry; a taken branch allocates the slot cleanly at `2'b10` (WT).
+  * **Pipeline & Phase 3 Integration:** Uses the existing `bp_update_en` gating (`!trap_taken_mem && !mem_stall`) so squashed or D-cache-stalled branches never corrupt BHT/BTB state. On predicted-taken exits or mispredictions, `redirect_ex` cleanly flushes `IF/ID` and `ID/EX` and aborts any in-flight speculative I-Cache refill in Phase 3 (`if_stage.sv`).
 
 ### 2.2 Verification Testbenches, Test Cases & CPI Comparison
 | Test File (`.s`) | Target Scenario (Branch / Exception / Shadow) | Expected Behavior | Status (PASS/FAIL) |
@@ -89,14 +93,39 @@
 | `tb/programs/sample_branch.s` | Loop branch (`BNE`, sum 1..5) | `mem[4] == 15`, matches `golden_model.py` | PASS |
 | `tb/programs/phase2_all_branches.s` | All 6 RV32I branches (taken/NT, signed/unsigned, EX/MEM fwd, load-use → branch) | `mem[4] == 0x7FF`, no wrong-path writes | PASS |
 | `tb/programs/phase2_exceptions.s` | All 8 precise traps (`ECALL`, illegal opcode, illegal branch `funct3`, misaligned `LW`/`LH`/`SW`/`SH`, misaligned `IF` via `JALR`) | `traps == 8`, `dmem` & faulting `rd` uncorrupted | PASS |
-| `tb/programs/phase2_exc_branch_shadow.s` | Exceptions in taken-branch & `JAL` shadow, loop-exit target misaligned `LW`, older MEM trap vs. younger EX branch | `traps == 1` (only Case D, `mcause=4`), zero wrong-path retirement | PASS |
+| `tb/programs/phase2_exc_branch_shadow.s` | Exceptions in taken-branch & `JAL` shadow, loop-exit target misaligned `LW` (speculative predicted-taken flush), older MEM trap vs. younger EX branch | `traps == 1` (only Case D, `mcause=4`), zero wrong-path retirement | PASS |
+| `tb/programs/phase2_bp_loop.s` | 20-iteration tight `BNE` loop (sum 1..20) | `mem[0] == 210`, BHT warms `01→10→11`, 10% mispred | PASS |
+| `tb/programs/phase2_bp_nested.s` | Nested 4×5 loops (2-bit counter hysteresis) | `mem[4] == 60`, inner exit drops `11→10` (re-entry hit) | PASS |
+| `tb/programs/phase2_bp_alternating.s` | Alternating `T/NT` `BEQ` (12 iters) + always-NT `BEQ` | `mem[8] == 30`, `mem[12] == 6`, zero wrong-path writes | PASS |
+| `tb/programs/phase2_bp_aliasing.s` | Colliding BTB index (`PC=0x48` vs `PC=0x148`/`0x248`, `idx=0x12`) | `mem[16] == 133`, no false jump on tag mismatch | PASS |
 
-**Static (Always Not-Taken) vs. Dynamic (2-Bit Predictor) Comparison:**
+**Static (Always Not-Taken, `BP_EN=0`) vs. Dynamic (2-Bit BHT + Tagged BTB, `BP_EN=1`) Comparison (`CACHE_EN=0`, Ideal Memory):**
 
 | Benchmark | Predictor Type | Total Cycles | Retired Instrs | CPI | Misprediction Rate (%) |
 | :--- | :--- | :---: | :---: | :---: | :---: |
 | `sample_branch.s` | Static Not-Taken | 31 | 19 | 1.632 | 80.00% (4/5) |
-| `sample_branch.s` | Dynamic 2-Bit + BTB | *(Part 2)* | *(Part 2)* | *(Part 2)* | *(Part 2)* |
+| `sample_branch.s` | Dynamic 2-Bit + BTB | **27** | 19 | **1.421** | **40.00% (2/5)** |
+| `phase2_bp_loop.s` | Static Not-Taken | 106 | 64 | 1.656 | 95.00% (19/20) |
+| `phase2_bp_loop.s` | Dynamic 2-Bit + BTB | **72** | 64 | **1.125** | **10.00% (2/20)** |
+| `phase2_bp_nested.s` | Static Not-Taken | 122 | 80 | 1.525 | 79.17% (19/24) |
+| `phase2_bp_nested.s` | Dynamic 2-Bit + BTB | **98** | 80 | **1.225** | **29.17% (7/24)** |
+| `phase2_bp_alternating.s` | Static Not-Taken | 129 | 79 | 1.633 | 56.67% (17/30) |
+| `phase2_bp_alternating.s` | Dynamic 2-Bit + BTB | **123** | 79 | **1.557** | **46.67% (14/30)** |
+| `phase2_bp_aliasing.s` | Static Not-Taken | 44 | 26 | 1.692 | 71.43% (5/7) |
+| `phase2_bp_aliasing.s` | Dynamic 2-Bit + BTB | **40** | 26 | **1.538** | **42.86% (3/7)** |
+| `phase2_all_branches.s` | Static Not-Taken | 60 | 37 | 1.622 | 56.25% (9/16) |
+| `phase2_all_branches.s` | Dynamic 2-Bit + BTB | 60 | 37 | 1.622 | 56.25% (9/16) |
+| `phase2_exc_branch_shadow.s` | Static Not-Taken | 55 | 31 | 1.774 | 66.67% (4/6) |
+| `phase2_exc_branch_shadow.s` | Dynamic 2-Bit + BTB | 57 | 31 | 1.839 | 83.33% (5/6) |
+| `phase2_exceptions.s` | Static Not-Taken | 151 | 97 | 1.557 | 20.00% (7/35) |
+| `phase2_exceptions.s` | Dynamic 2-Bit + BTB | 165 | 97 | 1.701 | 40.00% (14/35) |
+
+* **Key Takeaways:**
+  * On loop-dominated workloads, the 64-entry 2-bit BHT + tagged BTB cuts misprediction rates dramatically (`95.00% → 10.00%` on `phase2_bp_loop.s`, yielding a **1.47× speedup**, CPI `1.656 → 1.125`; `79.17% → 29.17%` on `phase2_bp_nested.s`).
+  * On `phase2_exc_branch_shadow.s` Case C, the dynamic predictor speculatively predicts the loop-exit branch as taken into the misaligned `LW`, and `redirect_ex` cleanly squashes it before MEM — confirming `traps == 1` (only Case D) with zero spurious faults.
+  * On short one-shot trap-handler sequences (`phase2_exceptions.s`), dynamic hysteresis adds extra loop-exit/direction-change mispredictions (`7 → 14`), illustrating the classic warm-up trade-off of dynamic predictors on tiny programs.
+  * **Combined Phase 2 + Phase 3 Integration (`CACHE_EN=1`, 2-Way I/D-Cache):** Across all 20 tests, enabling both dynamic prediction and caches achieves **20/20 PASS** in both 2-way and direct-mapped cache modes — e.g., `phase3_spatial.s` improves from **373 → 295 cycles** (CPI `1.828 → 1.446`, mispred `92.00% → 14.00%`), `phase3_temporal.s` **230 → 204 cycles** (CPI `1.503 → 1.333`), and `phase3_conflict.s` (2-way) **173 → 155 cycles** (CPI `1.648 → 1.476`).
+* *(Insert Phase 2 `dump.vcd` waveform capture showing `bp_inst.bht`, `bp_inst.pred_taken`, `bp_inst.pred_target`, `redirect_ex`, and BHT transitions `01 → 10 → 11 → 10` on `phase2_bp_loop.s`.)*
 
 ### 2.3 Explicit AI Usage (Phase 2)
 * **Part 1 (Branches & Precise Exceptions — Ahmed Badwy):**
@@ -104,7 +133,11 @@
   * **Prompts / Questions Asked:** Implementing RV32I branch decode/execute, MEM-stage precise exception handling, branch-shadow corner-case test generation, and wiring the static `branch_predictor.sv` stub for clean Part 2 handoff.
   * **AI Output Summary:** Updated `rtl/rv32i_pkg.sv`, `rtl/if_stage.sv`, `rtl/id_stage.sv`, `rtl/ex_stage.sv`, `rtl/core_top.sv`, `sw/asm.py` (added `.org`), `tb/tb_core.sv`, and `Makefile`, and created `phase2_all_branches.s`, `phase2_exceptions.s`, and `phase2_exc_branch_shadow.s`.
   * **Verification & Corrections:** Verified all 11 Phase 0–2 test programs against `sw/golden_model.py --trap-vector 0x100` (100% PASS, 0 mismatches), verified all 8 exception causes and branch-shadow squashing cases, and ensured `rtl/branch_predictor.sv` remains an unmodified static stub ready for Member 3.
-* **Part 2 (Branch Predictor — Member 3):** *(To be completed in `phase2-predictor`.)*
+* **Part 2 (Branch Predictor — Omar Ibrahim):**
+  * **Tool(s) Used:** Antigravity (Gemini)
+  * **Prompts / Questions Asked:** Auditing integration links between Phase 1, Phase 2 (Part 1), and Phase 3 (Part 1), implementing a 2-bit saturating-counter BHT + tagged BTB in `rtl/branch_predictor.sv` with a `BP_EN` static/dynamic toggle, creating targeted predictor benchmarks (loop, nested, alternating, aliasing), and running full cross-phase Verilator regression.
+  * **AI Output Summary:** Implemented `rtl/branch_predictor.sv` (`ENTRIES=64`, `BP_EN=0/1`), propagated `BP_EN` and `BP_ENTRIES` through `rtl/core_top.sv`, `tb/tb_core.sv`, and `Makefile`, added `phase2_bp_loop.s`, `phase2_bp_nested.s`, `phase2_bp_alternating.s`, and `phase2_bp_aliasing.s`, and populated the Static vs. Dynamic CPI comparison table in `docs/report_template.md`.
+  * **Verification & Corrections:** Ran **80 Verilator 5.054 simulations** (20 programs × 4 configs: `BP_EN=0/1` with `CACHE_EN=0`, plus `BP_EN=1` with both 2-way and direct-mapped caches) against `sw/golden_model.py --trap-vector 0x100` — **80/80 PASS (0 mismatches)**. Verified `phase2_exc_branch_shadow.s` Case C still triggers zero spurious traps even when the dynamic predictor speculatively predicts taken into the misaligned load, verified `phase2_bp_aliasing.s` produces zero false-taken jumps on tag mismatch, and checked `BP_EN=0` reproduces the exact Phase 2 Part 1 baseline (`sample_branch.s`: 31 cycles, CPI 1.632, 80.00% mispred). Also identified and worked around MSYS2 Verilator 5.054 + GCC 16.2 build flags (`-Wno-PROCASSINIT -CFLAGS "-std=gnu++17"`) without altering team `Makefile` compatibility for Linux/WSL.
 
 ---
 

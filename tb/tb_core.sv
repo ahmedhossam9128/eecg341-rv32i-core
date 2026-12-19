@@ -13,6 +13,8 @@
 
 module tb_core #(
     parameter logic [31:0] TRAP_VECTOR       = 32'h0000_0100,
+    parameter int          BP_ENTRIES        = 64,
+    parameter bit          BP_EN             = 1,
     parameter bit          CACHE_EN          = 1,
     parameter int          ICACHE_SETS       = 16,
     parameter int          ICACHE_BLOCK_SIZE = 16,
@@ -28,6 +30,8 @@ module tb_core #(
 
   core_top #(
       .TRAP_VECTOR      (TRAP_VECTOR),
+      .BP_ENTRIES       (BP_ENTRIES),
+      .BP_EN            (BP_EN),
       .CACHE_EN         (CACHE_EN),
       .ICACHE_SETS      (ICACHE_SETS),
       .ICACHE_BLOCK_SIZE(ICACHE_BLOCK_SIZE),
@@ -94,7 +98,8 @@ module tb_core #(
         $fclose(trace_fd);
         $display("tb_core: EBREAK retired at PC=0x%08h after %0d cycles (%s)",
                  retire_pc, cycle_count, program_hex);
-        $display("tb_core: STATS cycles=%0d retired=%0d cpi=%0.3f branches=%0d mispreds=%0d mispred_rate=%0.2f%% traps=%0d last_mcause=%0d last_mepc=0x%08h",
+        $display("tb_core: STATS bp_en=%0d bp_entries=%0d cycles=%0d retired=%0d cpi=%0.3f branches=%0d mispreds=%0d mispred_rate=%0.2f%% traps=%0d last_mcause=%0d last_mepc=0x%08h",
+                 BP_EN, BP_ENTRIES,
                  cycle_count, retired_instrs,
                  (retired_instrs > 0) ? (real'(cycle_count) / real'(retired_instrs)) : 0.0,
                  dut.branch_count_q, dut.branch_mispred_count_q,
