@@ -7,9 +7,17 @@ TOP_MODULE ?= tb_core
 BUILD_DIR  = obj_dir
 SIM_BIN    = $(BUILD_DIR)/V$(TOP_MODULE)
 
-PROGRAM     ?= tb/programs/sample_hazards.s
-MAX_CYCLES  ?= 1000
-TRAP_VECTOR ?= 0x100
+PROGRAM      ?= tb/programs/sample_hazards.s
+MAX_CYCLES   ?= 5000
+TRAP_VECTOR  ?= 0x100
+
+# Phase 3 cache configuration overrides (pass on command line, e.g. DCACHE_ASSOC=1)
+CACHE_EN     ?= 1
+ICACHE_SETS  ?= 16
+ICACHE_ASSOC ?= 2
+DCACHE_SETS  ?= 16
+DCACHE_ASSOC ?= 2
+MEM_LATENCY  ?= 1
 
 # List rv32i_pkg.sv first so all modules see shared types
 RTL_SRCS = rtl/rv32i_pkg.sv \
@@ -34,6 +42,10 @@ TB_SRCS  = tb/tb_core.sv
 VFLAGS = --binary --timing --trace --assert -Wall \
          --timescale 1ns/1ps \
          -Wno-DECLFILENAME -Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM \
+         -GCACHE_EN=$(CACHE_EN) \
+         -GICACHE_SETS=$(ICACHE_SETS) -GICACHE_ASSOC=$(ICACHE_ASSOC) \
+         -GDCACHE_SETS=$(DCACHE_SETS) -GDCACHE_ASSOC=$(DCACHE_ASSOC) \
+         -GMEM_LATENCY=$(MEM_LATENCY) \
          --top-module $(TOP_MODULE) \
          --Mdir $(BUILD_DIR)
 

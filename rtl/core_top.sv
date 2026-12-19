@@ -7,14 +7,27 @@
 //   branch_predictor hookup (static not-taken stub until Part 2),
 //   and precise MEM-stage exceptions (ECALL, illegal, misaligned
 //   instr/load/store).
+// Phase 3 (Part 1 — Memory Hierarchy: Caches):
+//   Configurable direct-mapped / 2-way set-associative I-Cache
+//   and D-Cache (with TLB stub hooks in IF and MEM stages),
+//   cache-miss pipeline stalling with safe MEM/WB draining and
+//   forwarding capture, and cache performance counters.
 //
 // Retirement is observed by tb/tb_core.sv via hierarchical
 // references into the MEM/WB registers (memwb_*_q). Do not
 // rename those signals without updating tb/tb_core.sv.
 // ============================================================
 module core_top import rv32i_pkg::*; #(
-    parameter logic [31:0] TRAP_VECTOR = 32'h0000_0100,
-    parameter int          BP_ENTRIES  = 64
+    parameter logic [31:0] TRAP_VECTOR       = 32'h0000_0100,
+    parameter int          BP_ENTRIES        = 64,
+    parameter bit          CACHE_EN          = 1,
+    parameter int          ICACHE_SETS       = 16,
+    parameter int          ICACHE_BLOCK_SIZE = 16,
+    parameter int          ICACHE_ASSOC      = 2,
+    parameter int          DCACHE_SETS       = 16,
+    parameter int          DCACHE_BLOCK_SIZE = 16,
+    parameter int          DCACHE_ASSOC      = 2,
+    parameter int          MEM_LATENCY       = 1
 ) (
     input logic clk,
     input logic rst_n
@@ -22,6 +35,8 @@ module core_top import rv32i_pkg::*; #(
 
   // ================= Forward declarations =================
   logic        stall_if, stall_id, bubble_ex;
+  logic        if_ready, mem_ready;
+  logic        if_stall, mem_stall;
   logic        redirect_ex;
   logic [31:0] ex_redirect_target;
   logic        trap_taken_mem;
@@ -30,7 +45,15 @@ module core_top import rv32i_pkg::*; #(
   logic [31:0] ex_branch_target;
   logic        ex_branch_mispred;
 
-  // ================= IF + Branch Predictor Hookup =================
+  // Phase 3 cache telemetry (read by tb_core & waveforms)
+  logic [31:0] icache_hits, icache_misses;
+  logic [31:0] dcache_hits, dcache_misses, dcache_writebacks;
+  logic [31:0] icache_stall_cycles_q, dcache_stall_cycles_q;
+
+  assign if_stall  = !if_ready;
+  assign mem_stall = !mem_ready;
+
+  // ================= IF + Branch Predictor + I-Cache Hookup =================
   logic [31:0] if_pc, if_instr;
   logic        bp_pred_taken;
   logic [31:0] bp_pred_target;
@@ -59,10 +82,16 @@ module core_top import rv32i_pkg::*; #(
   assign if_pred_taken  = bp_pred_taken && !if_exc_misaligned;
   assign if_pred_target = if_pred_taken ? bp_pred_target : (if_pc + 32'd4);
 
-  if_stage if_stage_inst (
+  if_stage #(
+      .ICACHE_SETS      (ICACHE_SETS),
+      .ICACHE_BLOCK_SIZE(ICACHE_BLOCK_SIZE),
+      .ICACHE_ASSOC     (ICACHE_ASSOC),
+      .MEM_LATENCY      (MEM_LATENCY),
+      .CACHE_EN         (CACHE_EN)
+  ) if_stage_inst (
       .clk               (clk),
       .rst_n             (rst_n),
-      .stall             (stall_if),
+      .stall             (stall_if || mem_stall),
       .pc_sel_trap       (trap_taken_mem),
       .pc_trap_target    (TRAP_VECTOR),
       .pc_sel_redirect   (redirect_ex),
@@ -70,7 +99,10 @@ module core_top import rv32i_pkg::*; #(
       .pred_taken        (if_pred_taken),
       .pred_target       (if_pred_target),
       .pc_out            (if_pc),
-      .instr_out         (if_instr)
+      .instr_out         (if_instr),
+      .if_ready          (if_ready),
+      .icache_hits       (icache_hits),
+      .icache_misses     (icache_misses)
   );
 
   // ============== IF/ID register ==============
@@ -100,7 +132,19 @@ module core_top import rv32i_pkg::*; #(
       ifid_exc_valid_q   <= 1'b0;
       ifid_exc_cause_q   <= 32'd0;
       ifid_exc_tval_q    <= 32'd0;
-    end else if (!stall_id) begin
+    end else if (mem_stall || stall_id) begin
+      // Hold IF/ID across D-cache miss stall or load-use stall
+    end else if (if_stall) begin
+      // I-cache miss: older stages keep draining while IF injects a bubble
+      ifid_valid_q       <= 1'b0;
+      ifid_pc_q          <= 32'd0;
+      ifid_instr_q       <= 32'h0000_0013;
+      ifid_pred_taken_q  <= 1'b0;
+      ifid_pred_target_q <= 32'd0;
+      ifid_exc_valid_q   <= 1'b0;
+      ifid_exc_cause_q   <= 32'd0;
+      ifid_exc_tval_q    <= 32'd0;
+    end else begin
       ifid_valid_q       <= 1'b1;
       ifid_pc_q          <= if_pc;
       ifid_instr_q       <= if_exc_misaligned ? 32'h0000_0013 : if_instr;
@@ -168,6 +212,10 @@ module core_top import rv32i_pkg::*; #(
     end
   end
 
+  // Forward declarations for EX forwarding capture during MEM stalls
+  logic [1:0]  fwd_a_sel, fwd_b_sel;
+  logic [31:0] memwb_wb_data_q;
+
   // ============== ID/EX register ==============
   logic        idex_valid_q;
   logic [31:0] idex_rs1_q, idex_rs2_q, idex_imm_q;
@@ -194,7 +242,29 @@ module core_top import rv32i_pkg::*; #(
       idex_exc_valid_q   <= 1'b0;
       idex_exc_cause_q   <= 32'd0;
       idex_exc_tval_q    <= 32'd0;
-    end else if (trap_taken_mem || redirect_ex || bubble_ex) begin
+    end else if (trap_taken_mem) begin
+      idex_valid_q       <= 1'b0;
+      idex_ctrl_q        <= '0;
+      idex_pc_q          <= 32'd0;
+      idex_rs1_q         <= 32'd0;
+      idex_rs2_q         <= 32'd0;
+      idex_imm_q         <= 32'd0;
+      idex_rs1_addr_q    <= 5'd0;
+      idex_rs2_addr_q    <= 5'd0;
+      idex_rd_addr_q     <= 5'd0;
+      idex_pred_taken_q  <= 1'b0;
+      idex_pred_target_q <= 32'd0;
+      idex_exc_valid_q   <= 1'b0;
+      idex_exc_cause_q   <= 32'd0;
+      idex_exc_tval_q    <= 32'd0;
+    end else if (mem_stall) begin
+      // Hold ID/EX across D-cache miss, but capture any MEM/WB forwarded
+      // operand before MEM/WB drains into a bubble on this clock edge.
+      if (idex_valid_q) begin
+        if (fwd_a_sel == 2'b10) idex_rs1_q <= memwb_wb_data_q;
+        if (fwd_b_sel == 2'b10) idex_rs2_q <= memwb_wb_data_q;
+      end
+    end else if (redirect_ex || bubble_ex) begin
       idex_valid_q       <= 1'b0;
       idex_ctrl_q        <= '0;
       idex_pc_q          <= 32'd0;
@@ -230,8 +300,7 @@ module core_top import rv32i_pkg::*; #(
   // ================= EX =================
   logic [31:0] ex_alu_result, ex_store_data;
   logic        ex_redirect_valid;
-  logic [1:0]  fwd_a_sel, fwd_b_sel;
-  logic [31:0] exmem_alu_result_q, exmem_pc4_q, exmem_fwd_data, memwb_wb_data_q;
+  logic [31:0] exmem_alu_result_q, exmem_pc4_q, exmem_fwd_data;
   ctrl_t       exmem_ctrl_q;
 
   // Forward PC+4 for JAL/JALR, otherwise ALU result
@@ -257,9 +326,11 @@ module core_top import rv32i_pkg::*; #(
       .redirect_target(ex_redirect_target)
   );
 
-  // Older MEM trap suppresses younger EX redirect and BHT/BTB updates
-  assign redirect_ex       = idex_valid_q && !idex_exc_valid_q && ex_redirect_valid && !trap_taken_mem;
-  assign bp_update_en      = idex_valid_q && !idex_exc_valid_q && idex_ctrl_q.is_branch && !trap_taken_mem;
+  // Older MEM trap or MEM stall suppresses younger EX redirect and BHT/BTB updates
+  assign redirect_ex       = idex_valid_q && !idex_exc_valid_q && ex_redirect_valid &&
+                             !trap_taken_mem && !mem_stall;
+  assign bp_update_en      = idex_valid_q && !idex_exc_valid_q && idex_ctrl_q.is_branch &&
+                             !trap_taken_mem && !mem_stall;
   assign ex_branch_mispred = bp_update_en && ex_redirect_valid;
 
   // ============== EX/MEM register ==============
@@ -290,7 +361,7 @@ module core_top import rv32i_pkg::*; #(
       exmem_exc_valid_q  <= 1'b0;
       exmem_exc_cause_q  <= 32'd0;
       exmem_exc_tval_q   <= 32'd0;
-    end else begin
+    end else if (!mem_stall) begin
       exmem_valid_q      <= idex_valid_q;
       exmem_ctrl_q       <= idex_ctrl_q;
       exmem_alu_result_q <= ex_alu_result;
@@ -341,7 +412,7 @@ module core_top import rv32i_pkg::*; #(
     end
   end
 
-  // Trap metadata CSRs and Phase 2 performance counters (for waveforms & TB)
+  // Trap metadata CSRs and Phase 2/3 performance counters (for waveforms & TB)
   logic [31:0] mepc_q, mcause_q, mtval_q;
   logic [31:0] branch_count_q, branch_mispred_count_q, trap_count_q;
 
@@ -353,6 +424,8 @@ module core_top import rv32i_pkg::*; #(
       branch_count_q         <= 32'd0;
       branch_mispred_count_q <= 32'd0;
       trap_count_q           <= 32'd0;
+      icache_stall_cycles_q  <= 32'd0;
+      dcache_stall_cycles_q  <= 32'd0;
     end else begin
       if (trap_taken_mem) begin
         mepc_q       <= trap_pc_mem;
@@ -365,19 +438,34 @@ module core_top import rv32i_pkg::*; #(
         if (ex_branch_mispred)
           branch_mispred_count_q <= branch_mispred_count_q + 32'd1;
       end
+      if (mem_stall)
+        dcache_stall_cycles_q <= dcache_stall_cycles_q + 32'd1;
+      else if (if_stall && !stall_id && !trap_taken_mem && !redirect_ex)
+        icache_stall_cycles_q <= icache_stall_cycles_q + 32'd1;
     end
   end
 
   logic [31:0] mem_rdata;
 
-  // Suppress dmem write when MEM-stage instruction traps (e.g., misaligned store)
-  mem_stage mem_stage_inst (
-      .clk       (clk),
-      .valid     (exmem_valid_q && !trap_taken_mem),
-      .ctrl      (exmem_ctrl_q),
-      .alu_result(exmem_alu_result_q),
-      .store_data(exmem_store_data_q),
-      .mem_rdata (mem_rdata)
+  // Suppress D-Cache/dmem access when MEM-stage instruction traps (e.g., misaligned load/store)
+  mem_stage #(
+      .DCACHE_SETS      (DCACHE_SETS),
+      .DCACHE_BLOCK_SIZE(DCACHE_BLOCK_SIZE),
+      .DCACHE_ASSOC     (DCACHE_ASSOC),
+      .MEM_LATENCY      (MEM_LATENCY),
+      .CACHE_EN         (CACHE_EN)
+  ) mem_stage_inst (
+      .clk              (clk),
+      .rst_n            (rst_n),
+      .valid            (exmem_valid_q && !trap_taken_mem),
+      .ctrl             (exmem_ctrl_q),
+      .alu_result       (exmem_alu_result_q),
+      .store_data       (exmem_store_data_q),
+      .mem_rdata        (mem_rdata),
+      .mem_ready        (mem_ready),
+      .dcache_hits      (dcache_hits),
+      .dcache_misses    (dcache_misses),
+      .dcache_writebacks(dcache_writebacks)
   );
 
   // ============== MEM/WB register ==============
@@ -397,7 +485,9 @@ module core_top import rv32i_pkg::*; #(
       memwb_rd_addr_q     <= 5'd0;
       memwb_store_addr_q  <= 32'd0;
       memwb_store_data_q  <= 32'd0;
-    end else if (trap_taken_mem) begin
+    end else if (trap_taken_mem || mem_stall) begin
+      // Older MEM/WB instruction commits on this edge; inject a bubble while
+      // MEM traps or waits on D-cache refill so no instruction retires twice.
       memwb_valid_q       <= 1'b0;
       memwb_ctrl_q        <= '0;
       memwb_alu_result_q  <= 32'd0;

@@ -12,14 +12,30 @@
 `timescale 1ns/1ps
 
 module tb_core #(
-    parameter logic [31:0] TRAP_VECTOR = 32'h0000_0100
+    parameter logic [31:0] TRAP_VECTOR       = 32'h0000_0100,
+    parameter bit          CACHE_EN          = 1,
+    parameter int          ICACHE_SETS       = 16,
+    parameter int          ICACHE_BLOCK_SIZE = 16,
+    parameter int          ICACHE_ASSOC      = 2,
+    parameter int          DCACHE_SETS       = 16,
+    parameter int          DCACHE_BLOCK_SIZE = 16,
+    parameter int          DCACHE_ASSOC      = 2,
+    parameter int          MEM_LATENCY       = 1
 );
 
   logic clk   = 1'b0;
   logic rst_n = 1'b0;
 
   core_top #(
-      .TRAP_VECTOR(TRAP_VECTOR)
+      .TRAP_VECTOR      (TRAP_VECTOR),
+      .CACHE_EN         (CACHE_EN),
+      .ICACHE_SETS      (ICACHE_SETS),
+      .ICACHE_BLOCK_SIZE(ICACHE_BLOCK_SIZE),
+      .ICACHE_ASSOC     (ICACHE_ASSOC),
+      .DCACHE_SETS      (DCACHE_SETS),
+      .DCACHE_BLOCK_SIZE(DCACHE_BLOCK_SIZE),
+      .DCACHE_ASSOC     (DCACHE_ASSOC),
+      .MEM_LATENCY      (MEM_LATENCY)
   ) dut (
       .clk  (clk),
       .rst_n(rst_n)
@@ -37,7 +53,7 @@ module tb_core #(
     if (!$value$plusargs("PROGRAM=%s", program_hex))
       program_hex = "tb/programs/sample_hazards.hex";
     if (!$value$plusargs("MAX_CYCLES=%d", max_cycles))
-      max_cycles = 1000;
+      max_cycles = 2000;
 
     $dumpfile("dump.vcd");
     $dumpvars(0, tb_core);
@@ -66,6 +82,10 @@ module tb_core #(
   logic [31:0] retire_pc;
   assign retire_pc = dut.memwb_pc4_q - 32'd4;
 
+  logic [31:0] ic_accesses, dc_accesses;
+  assign ic_accesses = dut.icache_hits + dut.icache_misses;
+  assign dc_accesses = dut.dcache_hits + dut.dcache_misses;
+
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       retired_instrs <= 0;
@@ -82,6 +102,15 @@ module tb_core #(
                    ? (100.0 * real'(dut.branch_mispred_count_q) / real'(dut.branch_count_q))
                    : 0.0,
                  dut.trap_count_q, dut.mcause_q, dut.mepc_q);
+        $display("tb_core: CACHE cfg(en=%0d ic=%0d-way/%0dsets dc=%0d-way/%0dsets blk=%0dB lat=%0d) ic_hits=%0d ic_misses=%0d ic_hit_rate=%0.2f%% ic_stalls=%0d dc_hits=%0d dc_misses=%0d dc_wb=%0d dc_hit_rate=%0.2f%% dc_stalls=%0d",
+                 CACHE_EN, ICACHE_ASSOC, ICACHE_SETS, DCACHE_ASSOC, DCACHE_SETS,
+                 DCACHE_BLOCK_SIZE, MEM_LATENCY,
+                 dut.icache_hits, dut.icache_misses,
+                 (ic_accesses > 0) ? (100.0 * real'(dut.icache_hits) / real'(ic_accesses)) : 0.0,
+                 dut.icache_stall_cycles_q,
+                 dut.dcache_hits, dut.dcache_misses, dut.dcache_writebacks,
+                 (dc_accesses > 0) ? (100.0 * real'(dut.dcache_hits) / real'(dc_accesses)) : 0.0,
+                 dut.dcache_stall_cycles_q);
         $finish;
       end else begin
         retired_instrs <= retired_instrs + 1;

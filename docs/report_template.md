@@ -111,21 +111,44 @@
 ## 3. Phase 3: Memory Hierarchy (Caches & TLB)
 
 ### 3.1 Design Summary
-* **Cache (`rtl/cache.sv`):** Organization (direct-mapped vs. 2-way, block size, number of sets, replacement/write policy, backing memory latency).
-* **TLB (`rtl/tlb.sv`):** Number of entries, page size, replacement policy, and page-table walk mechanism (hardware walker vs. software-managed).
+* **Cache (`rtl/cache.sv`, `rtl/if_stage.sv`, `rtl/mem_stage.sv`, `rtl/core_top.sv`):**
+  * **Configurable Organization:** Supports both **direct-mapped** (`ASSOC = 1`) and **2-way set-associative** (`ASSOC = 2`, default) configurations via parameters (`NUM_SETS = 16`, `BLOCK_SIZE = 16` bytes / 4 words per line, `MEM_LATENCY = 1` cycle/word, `CACHE_EN = 1` with bypass mode `CACHE_EN = 0` for ideal CPI comparison). Instantiated as separate **I-Cache** (in `if_stage.sv` in front of `imem_inst`) and **D-Cache** (in `mem_stage.sv` in front of `dmem_inst`).
+  * **Replacement & Write Policy:** **True 1-bit LRU** per set in 2-way mode (always filling invalid ways before evicting valid lines); **Write-Back + Write-Allocate** with per-line dirty bits, sub-word write merging (`SB`, `SH`, `SW`), and byte-aligned read extraction (`LB`/`LBU`/`LH`/`LHU`/`LW`).
+  * **FSM & Miss Handling:** 4-state FSM (`S_IDLE` → `S_WRITEBACK` → `S_REFILL` → `S_RESPOND`) using an internal refill buffer (`refill_buf_q`) for atomic line installation. On `MEM_LATENCY = 1`, hits complete in 0 stall cycles (`resp_ready = 1`), clean misses stall 5 cycles (1 tag-check + 4 word refill beats), and dirty evictions stall 9 cycles (1 tag-check + 4 write-back + 4 refill beats). Speculative I-Cache refills abort cleanly on redirects/traps without corrupting existing lines.
+  * **Pipeline Stall Integration (`rtl/core_top.sv`):**
+    * **I-Cache miss (`if_stall`):** Holds `PC` and injects bubbles into `IF/ID` while older instructions keep draining.
+    * **D-Cache miss (`mem_stall`):** Freezes `IF`, `IF/ID`, `ID/EX`, and `EX/MEM`, suppresses `redirect_ex` and `bp_update_en` until the miss finishes, drains `MEM/WB` into a bubble (preventing double retirement), and captures any active `MEM/WB` → `EX` forwarded operand (`fwd_a_sel == 2'b10` / `fwd_b_sel == 2'b10`) into `ID/EX` before `MEM/WB` drains.
+  * **Performance Counters:** Exact `hit_count`, `miss_count`, `writeback_count`, and `icache_stall_cycles_q`/`dcache_stall_cycles_q` gated by `resp_accept` to prevent double-counting across stalls; reported automatically by `tb/tb_core.sv`.
+* **TLB (`rtl/tlb.sv`):** *(To be completed in the TLB part — currently wired as identity-mapping PIPT hooks `itlb_inst` in `if_stage.sv` and `dtlb_inst` in `mem_stage.sv` in front of both caches.)*
 
 ### 3.2 Verification Testbenches, Test Cases & Hit-Rate Measurements
-| Test File / Trace | Access Pattern (Spatial / Temporal / Conflict) | Cache Hit Rate (%) | TLB Hit Rate (%) | CPI Impact |
-| :--- | :--- | :---: | :---: | :---: |
-| | | | | |
+All 16 tests (Phases 0–2 + 5 new Phase 3 tests) **PASSED (0 mismatches)** against `sw/golden_model.py` across Ideal (`CACHE_EN=0`), Direct-Mapped (`ASSOC=1`), Iso-Capacity 2-Way (`8 sets × 2-way = 256 B`), and Default 2-Way (`16 sets × 2-way = 512 B`) configurations (`BLOCK_SIZE = 16 B`, `MEM_LATENCY = 1`):
 
-* Include waveform screenshots showing a cache miss stall (`resp_ready == 0`) followed by line fill and hit, and a TLB hit vs. miss.
+| Test File / Trace | Access Pattern | Config | I-Cache Hit Rate | D-Cache Hit Rate (H/M/WB) | Total Cycles | CPI (vs. Ideal) | TLB Hit Rate | Status |
+| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `phase3_spatial.s` | Spatial (16 sequential words, 4 lines) | Ideal (`CACHE_EN=0`) | — | — | 332 | 1.627 (baseline) | *(TLB Part)* | PASS |
+| `phase3_spatial.s` | Spatial | DM (1-way, 16 sets) | 98.02% (247/5) | 91.84% (45/4/0) | 373 | 1.828 (+0.201) | *(TLB Part)* | PASS |
+| `phase3_spatial.s` | Spatial | 2-Way (8 or 16 sets) | 98.02% (247/5) | 91.84% (45/4/0) | 373 | 1.828 (+0.201) | *(TLB Part)* | PASS |
+| `phase3_temporal.s` | Temporal (16× loop on 3 hot words) | Ideal (`CACHE_EN=0`) | — | — | 203 | 1.327 (baseline) | *(TLB Part)* | PASS |
+| `phase3_temporal.s` | Temporal | DM (1-way, 16 sets) | 96.77% (150/5) | 97.65% (83/2/0) | 230 | 1.503 (+0.176) | *(TLB Part)* | PASS |
+| `phase3_temporal.s` | Temporal | 2-Way (8 or 16 sets) | 96.77% (150/5) | 97.65% (83/2/0) | 230 | 1.503 (+0.176) | *(TLB Part)* | PASS |
+| `phase3_conflict.s` | Conflict (`0x000` vs `0x100` in Set 0) | Ideal (`CACHE_EN=0`) | — | — | 143 | 1.362 (baseline) | *(TLB Part)* | PASS |
+| `phase3_conflict.s` | Conflict (DM thrashing) | DM (1-way, 16 sets) | 95.80% (114/5) | **0.00%** (0/52/26) | 521 | **4.962** (+3.600) | *(TLB Part)* | PASS |
+| `phase3_conflict.s` | Conflict (2-way eliminates thrashing) | 2-Way (8 or 16 sets) | 95.80% (114/5) | **96.15%** (50/2/0) | 173 | **1.648** (+0.286) | *(TLB Part)* | PASS |
+| `phase3_subword_wb.s` | Sub-word `SB/SH/LB/LH`, dirty WB & LRU | DM (1-way, 16 sets) | 75.00% (30/10) | 55.00% (11/9/3) | 126 | 3.500 (vs 1.111) | *(TLB Part)* | PASS |
+| `phase3_subword_wb.s` | Sub-word `SB/SH/LB/LH`, dirty WB & LRU | 2-Way (8 or 16 sets) | 75.00% (30/10) | 65.00% (13/7/3) | 119 | 3.306 (vs 1.111) | *(TLB Part)* | PASS |
+| `phase3_stall_hazards.s` | Stall + MEM/WB fwd, load-use, branch, trap | DM & 2-Way | 73.08% (19/7) | 50.00% (4/4/0) | 80 | 4.000 (vs 1.700) | *(TLB Part)* | PASS |
+
+* Key Takeaway: On the conflict-miss trace (`phase3_conflict.s`), upgrading from Direct-Mapped (`ASSOC=1`) to 2-Way Set-Associative (`ASSOC=2`, even at identical 256 B capacity with `DCACHE_SETS=8`) raises D-Cache hit rate from **0.00% → 96.15%**, eliminates all 26 dirty eviction write-backs, and reduces CPI from **4.962 → 1.648** (a **3.01× speedup**).
+* *(Insert waveform screenshots from `dump.vcd` showing a D-Cache miss stall `resp_ready == 0` with `S_WRITEBACK`/`S_REFILL` beats followed by `S_RESPOND`/hit, and TLB hit vs. miss once TLB is integrated.)*
 
 ### 3.3 Explicit AI Usage (Phase 3)
-* **Tool(s) Used:**
-* **Prompts / Questions Asked:** (e.g., generating memory-access stimulus/traces or debugging cache FSMs)
-* **AI Output Summary:**
-* **Verification & Corrections:** How you verified the stimulus locality distribution and cache/TLB correctness.
+* **Cache Part:**
+  * **Tool(s) Used:** Antigravity (Gemini)
+  * **Prompts / Questions Asked:** Implementing a configurable direct-mapped / 2-way set-associative cache (`rtl/cache.sv`), integrating I-Cache and D-Cache with pipeline stalling and TLB hooks (`if_stage.sv`, `mem_stage.sv`, `core_top.sv`), adding cache telemetry (`tb/tb_core.sv`, `Makefile`), and generating locality and corner-case traces (`tb/programs/phase3_*.s`).
+  * **AI Output Summary:** Built `rtl/cache.sv` (Write-Back + Write-Allocate, true LRU, sub-word merging, atomic refill buffer, performance counters), integrated I-Cache/D-Cache + TLB stubs into `if_stage.sv`, `mem_stage.sv`, and `core_top.sv` (including `MEM/WB` draining and `ID/EX` forwarding capture on D-cache stalls), updated `tb/tb_core.sv` and `Makefile`, and created 5 directed Phase 3 assembly tests.
+  * **Verification & Corrections:** Compiled and simulated all 16 tests (Phases 0–3) across Ideal, Direct-Mapped, iso-capacity 2-Way (256 B), default 2-Way (512 B), and multi-cycle latency (`MEM_LATENCY=2`) configurations against `sw/golden_model.py` (100% PASS, 0 mismatches). Refined `miss_count_q` to count committed refills rather than aborted speculative I-Cache fetches so I-Cache hit rates reflect actual line fills, and fixed nested `generate` and loop-index bit-select syntax for clean compilation.
+* **TLB Part:** *(To be completed in the TLB part.)*
 
 ---
 
