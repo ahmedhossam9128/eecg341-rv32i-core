@@ -47,7 +47,7 @@ class Trap(Exception):
 class RV32ICore:
     def __init__(self, program_words, trap_vector=None):
         self.imem = program_words
-        self.mem = bytearray(16384)
+        self.mem = bytearray(65536)
         self.regs = [0] * 32
         self.pc = 0
         self.trap_vector = trap_vector

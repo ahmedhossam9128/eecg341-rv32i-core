@@ -10,8 +10,12 @@ module mem_stage import rv32i_pkg::*; #(
     parameter int DCACHE_BLOCK_SIZE = 16,
     parameter int DCACHE_ASSOC      = 2,
     parameter int MEM_LATENCY       = 1,
-    parameter bit CACHE_EN          = 1,
-    parameter int TLB_ENTRIES       = 8
+    parameter bit CACHE_EN          = 1'b1,
+    parameter int TLB_ENTRIES       = 8,
+    parameter bit TLB_EN            = 1'b1,
+    parameter int TLB_WALK_LATENCY  = 2,
+    parameter int TLB_POLICY        = 1,
+    parameter int DMEM_BYTES        = 65536
 ) (
     input  logic        clk,
     input  logic        rst_n,
@@ -23,37 +27,74 @@ module mem_stage import rv32i_pkg::*; #(
     output logic        mem_ready,    // 0 while stalled on D-TLB or D-Cache miss
     output logic [31:0] dcache_hits,
     output logic [31:0] dcache_misses,
-    output logic [31:0] dcache_writebacks
+    output logic [31:0] dcache_writebacks,
+    output logic        dtlb_stall,
+    output logic [31:0] dtlb_hits,
+    output logic [31:0] dtlb_misses
 );
 
   logic mem_op;
   assign mem_op = valid && (ctrl.mem_read || ctrl.mem_write);
 
-  // ---------------- D-TLB hook (Phase 3 TLB stub until TLB is filled in) ----------------
+  // ---------------- D-TLB + Single-Level Page Walker (PIPT) ----------------
   logic        dtlb_hit;
   logic [31:0] dtlb_paddr;
-  logic        dtlb_stall;
+  logic        dcache_ready;
+  logic        dtlb_refill_en;
+  logic [19:0] dtlb_refill_vpn, dtlb_refill_ppn;
+  logic [2:0]  dtlb_refill_perm;
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic [2:0]  dtlb_hit_perm_unused;
+  logic        dtlb_walk_busy_unused;
+  logic        dtlb_pte_fault_unused;
+  /* verilator lint_on UNUSEDSIGNAL */
 
   tlb #(
-      .ENTRIES  (TLB_ENTRIES),
-      .PAGE_BITS(12)
+      .ENTRIES       (TLB_ENTRIES),
+      .PAGE_BITS     (12),
+      .REPLACE_POLICY(TLB_POLICY),
+      .TLB_EN        (TLB_EN)
   ) dtlb_inst (
       .clk         (clk),
       .rst_n       (rst_n),
       .lookup_valid(mem_op),
       .vaddr       (alu_result),
+      .resp_accept (mem_op && dcache_ready),
+      .req_abort   (1'b0),
+      .flush       (1'b0),
       .tlb_hit     (dtlb_hit),
       .paddr       (dtlb_paddr),
-      .refill_en   (1'b0),
-      .refill_vpn  ('0),
-      .refill_ppn  ('0)
+      .hit_perm    (dtlb_hit_perm_unused),
+      .refill_en   (dtlb_refill_en),
+      .refill_vpn  (dtlb_refill_vpn),
+      .refill_ppn  (dtlb_refill_ppn),
+      .refill_perm (dtlb_refill_perm),
+      .hit_count   (dtlb_hits),
+      .miss_count  (dtlb_misses)
+  );
+
+  page_walker #(
+      .PAGE_BITS   (12),
+      .WALK_LATENCY(TLB_WALK_LATENCY),
+      .PT_ENTRIES  (64)
+  ) dpw_inst (
+      .clk        (clk),
+      .rst_n      (rst_n),
+      .miss_valid (dtlb_stall),
+      .miss_vaddr (alu_result),
+      .req_abort  (1'b0),
+      .walk_busy  (dtlb_walk_busy_unused),
+      .refill_en  (dtlb_refill_en),
+      .refill_vpn (dtlb_refill_vpn),
+      .refill_ppn (dtlb_refill_ppn),
+      .refill_perm(dtlb_refill_perm),
+      .pte_fault  (dtlb_pte_fault_unused)
   );
 
   assign dtlb_stall = mem_op && !dtlb_hit;
 
   // ---------------- D-Cache in front of dmem ----------------
   logic        dcache_req_valid;
-  logic        dcache_ready;
   logic [31:0] cache_rdata;
 
   logic        dmem_req_valid;
@@ -94,7 +135,7 @@ module mem_stage import rv32i_pkg::*; #(
   );
 
   // Backing data memory: 32-bit word accesses in cache mode; native size in bypass mode
-  dmem #(.BYTES(16384)) dmem_inst (
+  dmem #(.BYTES(DMEM_BYTES)) dmem_inst (
       .clk        (clk),
       .addr       (dmem_req_addr),
       .wdata      (dmem_req_wdata),

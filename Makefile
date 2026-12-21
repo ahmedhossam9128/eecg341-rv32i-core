@@ -23,6 +23,13 @@ DCACHE_SETS  ?= 16
 DCACHE_ASSOC ?= 2
 MEM_LATENCY  ?= 1
 
+# Phase 3 TLB configuration (TLB_POLICY: 0=FIFO, 1=True-LRU)
+TLB_EN           ?= 1
+TLB_ENTRIES      ?= 8
+TLB_WALK_LATENCY ?= 2
+TLB_POLICY       ?= 1
+DMEM_BYTES       ?= 65536
+
 # List rv32i_pkg.sv first so all modules see shared types
 RTL_SRCS = rtl/rv32i_pkg.sv \
            rtl/regfile.sv \
@@ -38,6 +45,7 @@ RTL_SRCS = rtl/rv32i_pkg.sv \
            rtl/branch_predictor.sv \
            rtl/cache.sv \
            rtl/tlb.sv \
+           rtl/page_walker.sv \
            rtl/core_top.sv
 
 TB_SRCS  = tb/tb_core.sv
@@ -46,11 +54,14 @@ TB_SRCS  = tb/tb_core.sv
 VFLAGS = --binary --timing --trace --assert -Wall \
          --timescale 1ns/1ps \
          -Wno-DECLFILENAME -Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM \
-         -GBP_EN=$(BP_EN) -GBP_ENTRIES=$(BP_ENTRIES) \
-         -GCACHE_EN=$(CACHE_EN) \
+         -GBP_EN="1'b$(BP_EN)" -GBP_ENTRIES=$(BP_ENTRIES) \
+         -GCACHE_EN="1'b$(CACHE_EN)" \
          -GICACHE_SETS=$(ICACHE_SETS) -GICACHE_ASSOC=$(ICACHE_ASSOC) \
          -GDCACHE_SETS=$(DCACHE_SETS) -GDCACHE_ASSOC=$(DCACHE_ASSOC) \
          -GMEM_LATENCY=$(MEM_LATENCY) \
+         -GTLB_EN="1'b$(TLB_EN)" -GTLB_ENTRIES=$(TLB_ENTRIES) \
+         -GTLB_WALK_LATENCY=$(TLB_WALK_LATENCY) -GTLB_POLICY=$(TLB_POLICY) \
+         -GDMEM_BYTES=$(DMEM_BYTES) \
          --top-module $(TOP_MODULE) \
          --Mdir $(BUILD_DIR)
 

@@ -41,10 +41,14 @@ def main():
         sys.exit(1)
 
     print(f"== Running RTL simulation on {hex_path} ==")
-    subprocess.run(
+    sim = subprocess.run(
         [sim_bin, f"+PROGRAM={hex_path}", f"+MAX_CYCLES={args.max_cycles}"],
-        check=True,
+        check=True, stdout=subprocess.PIPE, text=True,
     )
+    print(sim.stdout, end="", flush=True)
+    if "EBREAK retired" not in sim.stdout:
+        print(f"FAIL: {hex_path} did not retire EBREAK (hang or MAX_CYCLES too small).")
+        sys.exit(1)
 
     print(f"== Running golden model on {hex_path} ==")
     gm_cmd = [
