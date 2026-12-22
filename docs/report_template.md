@@ -4,7 +4,7 @@
 
 ## Cover Page
 
-* **Course:** [EECG341] Advanced Processor Architecture (Cairo University — Faculty of Engineering - EECE Department)
+* **Course:** EECG341 — Advanced Processor Architecture (Cairo University — Faculty of Engineering, EECE Department)
 * **Project:** 5-Stage Pipelined RV32I Processor 
 * **Group Name:** `Spec2Signoff`
 * **Demo Video Link:** `[Insert Google Drive / Unlisted YouTube Link — Ensure View Access Is Enabled]`
@@ -29,7 +29,7 @@
 * Every producer–consumer pair is spaced by at least 3 `NOP`s so no forwarding or load-use stalling is required.
 
 ### 0.2 Verification Results & Waveforms
-* `make test PROGRAM=tb/programs/phase0_basic.s` **PASSED** on the unmodified starter RTL (`EBREAK` retired at `PC=0x00000088` after 38 cycles; 21 retirements matched `sw/golden_model.py`).
+* `make test PROGRAM=tb/programs/phase0_basic.s` **PASSED** on the unmodified starter RTL (`EBREAK` retired at `PC=0x00000088` after 38 cycles; 34 total retired instructions, with 21 logged register/memory trace entries matching `sw/golden_model.py`).
 ![Phase 0 Baseline 5-Stage Pipeline Waveform](Phase_0_Baseline_waveform.png)
 *Waveform (`tb/programs/phase0_basic.s`, rendered directly from Verilator 5.054 `dump.vcd`) tracing `PC=0x10` (`add x4, x1, x2` → `0x0c + 0x05 = 0x11`) cleanly across `IF` (`45–55 ns`) → `ID` (`55–65 ns`) → `EX` (`65–75 ns`, `ex_alu_result=0x11`) → `MEM` (`75–85 ns`) → `WB` (`85–95 ns`, `wb_rd_addr=4`, `wb_rd_data=0x11`) with zero stalls or flushes.*
 
@@ -59,7 +59,7 @@
 | `tb/programs/phase1_wb_bypass.s` | 3-cycle WB-to-ID bypass + mixed hazard chain | Matches `golden_model.py` | PASS |
 
 ![Phase 1 Load-Use Hazard & Forwarding Waveform](Phase_1_Load_use_hazard_waveform.png)
-*Waveform (`tb/programs/phase1_load_use.s` in VaporView) showing 1-cycle load-use stalls (`stall_if`, `stall_id`, `bubble_ex` pulsing high, `idex_valid_q` dropping to `0` for the injected bubble) and `EX/MEM` (`1`) / `MEM/WB` (`2`) forwarding on `fwd_a_sel` and `fwd_b_sel`.*
+*Waveform (`tb/programs/phase1_load_use.s`, rendered directly from Verilator 5.020 `dump.vcd` with `CACHE_EN=0, TLB_EN=0`) showing 1-cycle load-use stalls (`stall_if`, `stall_id`, `bubble_ex` pulsing high while `ifid_pc_q` holds and `idex_valid_q` drops to `0` for the injected bubble) followed by `EX/MEM` (`1`) and `MEM/WB` (`2`) forwarding on `fwd_a_sel` and `fwd_b_sel`.*
 
 ### 1.3 Explicit AI Usage (Phase 1)
 * **Tool(s) Used:** Antigravity (Gemini)
@@ -134,7 +134,7 @@
   * **Tool(s) Used:** Antigravity (Gemini)
   * **Prompts / Questions Asked:** Implementing RV32I branch decode/execute, MEM-stage precise exception handling, branch-shadow corner-case test generation, and wiring the static `branch_predictor.sv` stub for clean Part 2 handoff.
   * **AI Output Summary:** Updated `rtl/rv32i_pkg.sv`, `rtl/if_stage.sv`, `rtl/id_stage.sv`, `rtl/ex_stage.sv`, `rtl/core_top.sv`, `sw/asm.py` (added `.org`), `tb/tb_core.sv`, and `Makefile`, and created `phase2_all_branches.s`, `phase2_exceptions.s`, and `phase2_exc_branch_shadow.s`.
-  * **Verification & Corrections:** Verified all 11 Phase 0–2 test programs against `sw/golden_model.py --trap-vector 0x100` (100% PASS, 0 mismatches), verified all 8 exception causes and branch-shadow squashing cases, and ensured `rtl/branch_predictor.sv` remains an unmodified static stub ready for Member 3.
+  * **Verification & Corrections:** Verified all 11 Phase 0–2 test programs against `sw/golden_model.py --trap-vector 0x100` (100% PASS, 0 mismatches), verified all 8 exception causes and branch-shadow squashing cases, and ensured `rtl/branch_predictor.sv` remains an unmodified static stub ready for Member 4 (Omar Ibrahim).
 * **Part 2 (Branch Predictor — Omar Ibrahim):**
   * **Tool(s) Used:** Antigravity (Gemini)
   * **Prompts / Questions Asked:** Auditing integration links between Phase 1, Phase 2 (Part 1), and Phase 3 (Part 1), implementing a 2-bit saturating-counter BHT + tagged BTB in `rtl/branch_predictor.sv` with a `BP_EN` static/dynamic toggle, creating targeted predictor benchmarks (loop, nested, alternating, aliasing), and running full cross-phase Verilator regression.
@@ -166,17 +166,19 @@ All **24** assembly programs (20 Phase 0–3 cache tests + 4 new TLB tests) **PA
 | Test File / Trace | Access Pattern | Config (`BP_EN=0`) | I-Cache Hit Rate | D-Cache Hit Rate (H/M/WB) | Total Cycles (no TLB) | CPI (vs. Ideal) | TLB Hit Rate (I / D) | Status |
 | :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
 | `phase3_spatial.s` | Spatial (16 sequential words, 4 lines) | Ideal (`CACHE_EN=0`) | — | — | 332 | 1.627 (baseline) | 99.61% / 97.96% | PASS |
-| `phase3_spatial.s` | Spatial | DM (1-way, 16 sets) | 98.02% (247/5) | 91.84% (45/4/0) | 373 | 1.828 (+0.201) | 99.60% / 97.96% | PASS |
-| `phase3_spatial.s` | Spatial | 2-Way (8 or 16 sets) | 98.02% (247/5) | 91.84% (45/4/0) | 373 | 1.828 (+0.201) | 99.60% / 97.96% | PASS |
+| `phase3_spatial.s` | Spatial | DM (1-way, 16 sets) | 98.02% (247/5) | 91.84% (45/4/0) | 373 | 1.828 (+0.201) | 99.60% / 97.96%† | PASS |
+| `phase3_spatial.s` | Spatial | 2-Way (8 or 16 sets) | 98.02% (247/5) | 91.84% (45/4/0) | 373 | 1.828 (+0.201) | 99.60% / 97.96%† | PASS |
 | `phase3_temporal.s` | Temporal (16× loop on 3 hot words) | Ideal (`CACHE_EN=0`) | — | — | 203 | 1.327 (baseline) | 99.42% / 98.82% | PASS |
-| `phase3_temporal.s` | Temporal | DM (1-way, 16 sets) | 96.77% (150/5) | 97.65% (83/2/0) | 230 | 1.503 (+0.176) | 99.35% / 98.82% | PASS |
-| `phase3_temporal.s` | Temporal | 2-Way (8 or 16 sets) | 96.77% (150/5) | 97.65% (83/2/0) | 230 | 1.503 (+0.176) | 99.35% / 98.82% | PASS |
+| `phase3_temporal.s` | Temporal | DM (1-way, 16 sets) | 96.77% (150/5) | 97.65% (83/2/0) | 230 | 1.503 (+0.176) | 99.35% / 98.82%† | PASS |
+| `phase3_temporal.s` | Temporal | 2-Way (8 or 16 sets) | 96.77% (150/5) | 97.65% (83/2/0) | 230 | 1.503 (+0.176) | 99.35% / 98.82%† | PASS |
 | `phase3_conflict.s` | Conflict (`0x000` vs `0x100` in Set 0) | Ideal (`CACHE_EN=0`) | — | — | 143 | 1.362 (baseline) | 99.17% / 98.08% | PASS |
 | `phase3_conflict.s` | Conflict (DM thrashing) | DM (1-way, 16 sets) | 95.80% (114/5) | **0.00%** (0/52/26) | 521 | **4.962** (+3.600) | 99.16% / 98.08% | PASS |
 | `phase3_conflict.s` | Conflict (2-way eliminates thrashing) | 2-Way (8 or 16 sets) | 95.80% (114/5) | **96.15%** (50/2/0) | 173 | **1.648** (+0.286) | 99.16% / 98.08% | PASS |
 | `phase3_subword_wb.s` | Sub-word `SB/SH/LB/LH`, dirty WB & LRU | DM (1-way, 16 sets) | 75.00% (30/10) | 55.00% (11/9/3) | 126 | 3.500 (vs 1.111) | 97.50% / 95.00% | PASS |
 | `phase3_subword_wb.s` | Sub-word `SB/SH/LB/LH`, dirty WB & LRU | 2-Way (8 or 16 sets) | 75.00% (30/10) | 65.00% (13/7/3) | 119 | 3.306 (vs 1.111) | 97.50% / 95.00% | PASS |
 | `phase3_stall_hazards.s` | Stall + MEM/WB fwd, load-use, branch, trap | DM & 2-Way | 73.08% (19/7) | 50.00% (4/4/0) | 80 | 4.000 (vs 1.700) | 96.15% / 87.50% | PASS |
+
+*†Slightly lower I-TLB hit rate under `CACHE_EN=1` vs. `CACHE_EN=0` occurs because I-Cache stalls prevent a few speculative wrong-path fetches from completing (`phase3_spatial.s`: `253 → 251` I-TLB hits; `phase3_temporal.s`: `171 → 154`), shrinking the I-TLB access denominator.*
 
 **TLB Impact & Replacement Policy Comparison (`BP_EN=1`, 2-Way I/D-Cache, `WALK_LATENCY=2` = 3 Stall Cycles/Miss):**
 
@@ -194,7 +196,7 @@ All **24** assembly programs (20 Phase 0–3 cache tests + 4 new TLB tests) **PA
 | `phase3_tlb_multipage.s` (4-entry True-LRU) | 302 / 1.819 | **407 / 2.452** (+105c) | 99.42% (171/1, 3c) | **45.71%** (32/38, 114c) | PASS |
 | `phase3_tlb_remap.s` (`+PT_REMAP`, VPN 1 → PPN 3) | `REMAP FAIL` (`0x1000=5a`) | **`REMAP PASS`** (`0x3000=5a`) | 90.91% (10/1, 3c) | 50.00% (2/2, 6c) | PASS |
 
-*\*In `phase3_tlb_cache_combined.s`, `itlb_stalls = 4` reflects 3 stall cycles for page 0 plus 1 aborted walk cycle for `0x1000` squashed by the taken `beq` at `0xFFC`, with `itlb_misses = 1` confirming aborted walks are never counted as misses.*
+*\*In `phase3_tlb_cache_combined.s`, `itlb_stalls = 4` reflects 3 stall cycles for page 0 plus 1 aborted walk cycle for `0x1000` squashed by the taken `beq` at `0xFFC`, with `itlb_misses = 1` confirming aborted walks are never counted as misses. On `phase3_tlb_multipage.s`, net cycle deltas are smaller than `itlb_stalls + dtlb_stalls` (`+126c` vs. `141c` for 4-entry FIFO; `+105c` vs. `117c` for 4-entry True-LRU) because I-Cache refills complete in the background during D-TLB miss stalls, reducing `icache_stall_cycles_q` from `43c` (`TLB_EN=0` / 8-entry) down to `28c` (`-15c`, FIFO) and `31c` (`-12c`, True-LRU).*
 
 * **Standalone Unit Verification (`tb/tb_tlb.sv`):** Passed all 9 check groups covering 3-cycle cold miss latency, zero double-counting, immediate switch to a cached VPN after refill, duplicate-VPN in-place refill, exact FIFO eviction across two consecutive evictions (proving pointer advancement), exact True-LRU eviction, `req_abort` on the final walk cycle, `pte_fault` fallback for invalid (`V=0`) and out-of-range VPNs, and `flush`.
 * Key Takeaway (Cache): On `phase3_conflict.s`, upgrading from Direct-Mapped (`ASSOC=1`) to 2-Way Set-Associative (`ASSOC=2`, even at identical 256 B capacity with `DCACHE_SETS=8`) raises D-Cache hit rate from **0.00% → 96.15%**, eliminates all 26 dirty eviction write-backs, and reduces CPI from **4.962 → 1.648** (a **3.01× speedup**).
@@ -233,6 +235,10 @@ All starter grading interfaces (`core_top` ports, `memwb_*_q`, `dut.if_stage_ins
   * `rtl/mem_stage.sv`: Hardcoded `.BYTES(16384)` on `dmem_inst` prevented resizing `dmem.sv` from taking effect; replaced with parameterized `DMEM_BYTES = 65536`.
   * `rtl/core_top.sv`: Separated `itlb_stall`/`dtlb_stall` from `icache_stall_cycles_q`/`dcache_stall_cycles_q` so TLB stall cycles are never attributed to cache stall counters.
   * `docs/report_template.md`: Updated the stale test count in §3.2 (`16 → 24`) and distinguished the original `BP_EN=0` cache table from the `BP_EN=1` TLB evaluation table.
+* **Architectural Limitations & Toolchain Consistency:**
+  * **PIPT vs. VIPT Critical Path:** Combinational chaining of the 0-cycle fully-associative TLB lookup into the 0-cycle cache tag/data lookup and global stall fanout is clean for functional simulation, but would constrain $f_{\max}$ in ASIC/FPGA synthesis. Because `NUM_SETS × BLOCK_SIZE = 16 × 16 B = 256 B ≤ 4 KB` page size, the set index (`addr[7:4]`) lies wholly inside the untranslated 12-bit page offset, so a hardware implementation could upgrade directly to **VIPT** (parallel TLB + cache indexing) with zero aliasing.
+  * **Modeled `pt_mem` & Fault Fallback:** Because `page_walker.sv` reads a separate internal `pt_mem` with fixed `WALK_LATENCY = 2` instead of arbitrating for `dmem`/D-Cache, measured TLB miss penalties are optimistic lower bounds (no D-Cache pollution or port contention). Invalid/out-of-range PTE identity fallback is strictly a simulation-safety measure for base RV32I without S-mode CSRs / page-fault traps (`mcause = 12/13/15`).
+  * **Verilator Versions:** Team members developed across Verilator `5.020` (Ubuntu 24.04 WSL), `5.032` (WSL), and `5.054` (MSYS2); final signoff (`make regress`, `make test-tlb`, `make coverage`) passed cleanly on Verilator `5.054` and ModelSim `10.5b` (with `Makefile` fixes ensuring `5.020` compatibility).
 
 ---
 
@@ -245,7 +251,7 @@ All assertions use Verilator 5-compatible immediate clocked `assert (...) else $
 
 | ID | Pipeline Invariant | Checks | Property Verified |
 | :--- | :--- | :---: | :--- |
-| **A1** | No double-retirement (`A1a`, `A1b`) | 2 | `MEM/WB` is forced invalid after `mem_stall` or `trap_taken_mem`; no instruction PC retires on two consecutive cycles. |
+| **A1** | No double-retirement (`A1a`, `A1b`) | 2 | `MEM/WB` is forced invalid after `mem_stall` or `trap_taken_mem`; no instruction PC retires on two consecutive cycles.* |
 | **A2** | Legal forwarding & priority (`A2a`–`A2c`) | 7 | Neither `fwd_a_sel` nor `fwd_b_sel` forwards from invalid, trapping, or `x0` slots; `2'b11` never occurs; `EX/MEM` (`2'b01`) strictly overrides `MEM/WB` (`2'b10`). |
 | **A3** | Bounded precise exception redirect (`A3a`–`A3c`) | 3 | On `trap_taken_mem`: next-cycle `PC == TRAP_VECTOR`, all 4 pipeline stages (`IF/ID`, `ID/EX`, `EX/MEM`, `MEM/WB`) are flushed, `trap_count_q` increments by 1, younger `redirect_ex`/`bp_update_en`/`mem_stall` are suppressed, and `mcause` is a valid RV32I code (`0, 2, 4, 6, 11`). |
 | **A4** | `x0` hardwired to zero | 2 | Reading `rs1 == x0` or `rs2 == x0` in ID always returns `32'd0`. |
@@ -255,6 +261,7 @@ All assertions use Verilator 5-compatible immediate clocked `assert (...) else $
 | **A8** | Memory hierarchy invariants (`A8a`–`A8d`) | 4 | `itlb_stall ⇒ if_stall`; `dtlb_stall ⇒ mem_stall`; per-cycle D-TLB/D-Cache access skew stays within `[-1, +1]`; end-of-program exact equality `dtlb_hits + dtlb_misses == dcache_hits + dcache_misses`. |
 
 * **Regression Result:** **24/24 programs PASS** against `sw/golden_model.py` (`--trap-vector 0x100`), **2,812 checked clock cycles**, **0 assertion failures** — verified identically in both **Verilator 5.054** (`make regress`, `make test-tlb`: 9/9 unit checks + `REMAP PASS`, `make coverage`) and ModelSim - Intel FPGA Edition 10.5b (`0 Errors, 0 Warnings` on `core_top.sv` and `tb_core.sv`).
+* *Caveat on `A1b`:* Comparing consecutive retiring PCs is valid for multi-instruction loops, but would false-trigger on a single-instruction taken loop with a zero-penalty BTB hit (`PC` legitimately retiring on consecutive cycles); a strictly monotonic pipelined instruction UID (`memwb_uid_q > prev_retire_uid_q`) is the formally sound generalization.
 
 ### 4.2 Functional Coverage Results
 Every coverpoint is instrumented with both a native Verilator `cover (...)` statement (collected via `make coverage` / `--coverage`) and an exact counter printed by `tb/tb_core.sv` (`COV_HAZ`, `COV_CTRL`, `COV_EXC`, `COV_MEM`) and aggregated by `sw/run_coverage.py`. Across all 24 tests in `tb/programs/*.s` (`BP_EN=1, CACHE_EN=1, TLB_EN=1`):
@@ -268,8 +275,9 @@ Every coverpoint is instrumented with both a native Verilator `cover (...)` stat
 | **Precise Exceptions & Squashing** | **7/7** | `instr_mis=1`, `illegal=2`, `load_mis=3`, `store_mis=3`, `ecall=1`, `trap_ovr_redirect=1`, `exc_in_shadow=1` |
 | **Memory Hierarchy (Cache & TLB)** | **13/13** | `ic_hit=1387`, `ic_miss=139`, `dc_hit=318`, `dc_miss=49`, `dc_wb=4`, `itlb_hit=1501`, `itlb_miss=24`, `dtlb_hit=339`, `dtlb_miss=28`, `ic_stall=608`, `dc_stall=261`, `itlb_stall=73`, `dtlb_stall=84` |
 
+* **I-Side vs. D-Side Access Conservation:** D-side totals match exactly (`dc_hit + dc_miss = 318 + 49 = 367 == dtlb_hit + dtlb_miss = 339 + 28 = 367`, enforced by `A8d`). On the I-side, `ic_hit + ic_miss = 1526` vs. `itlb_hit + itlb_miss = 1525` (`+1`) is traced solely to `phase3_tlb_cache_combined.s`: during `mem_stall` (`sw x1, 0(x0)`), the I-Cache speculatively refilled and committed line `0x10..0x1F` at `t=175 ns` (`icache_misses: 1→2`) before `j pre` aborted `S_RESPOND` at `t=205 ns` (`itlb_accept = 0`, so `itlb_hits` did not increment while the line genuinely remained cached). *(Note: `COV_MEM` edge-samples registered counters and therefore lags `tb_core` final `icache_*`/`itlb_*` totals by 1 on tests whose final `EBREAK` retires on the same clock edge as an IF fetch update.)*
 * **Native Verilator 5.054 `--coverage` (`verilator_coverage` merged across all 24 tests):**
-  * `line`: **86.6%** (`213/246`) · `branch`: **86.8%** (`151/174`) · `expr`: **92.4%** (`452/489`) · `toggle`: **49.8%** (`9006/18102`) · `user` (coverpoints): **100.0%** (`41/41`).
+  * `line`: **86.6%** (`213/246`) · `branch`: **86.8%** (`151/174`) · `expr`: **92.4%** (`452/489`) · `toggle`: **49.8%** (`9006/18102`, expected because test programs live inside `64 KB`, keeping upper address/PC bits `[31:16]` constant `0`) · `user` (coverpoints): **100.0%** (`41/41`).
   * `lines with all attached points covered`: **68.1%** (`978/1437`).
 
 To reproduce native Verilator coverage reports (`coverage.dat` + annotated sources):
