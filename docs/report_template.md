@@ -15,7 +15,7 @@
 | :---: | :--- | :--- | :--- |
 | 1 | Ahmed Hossam | 91240074 | Phase 1: Hazards Handling |
 | 2 | Ahmed Badwy | 91240068 | Phase 2 (Part 1): Branches & Precise Exceptions |
-| 3 | Al-Baraa Mohamed | 91240168 | |
+| 3 | Al-Baraa Mohamed | 91240168 | Phase 3 (Part 2): I-TLB & D-TLB (FIFO / True-LRU), Single-Level Page Walker & Verification |
 | 4 | Omar Ibrahim | 91240489 | Phase 2 (Part 2): 2-Bit BHT + Tagged BTB Branch Predictor |
 | 5 | Badr Eldin Hossam | 91240205 | Phase 3 (Part 1): I-Cache & D-Cache (DM / 2-Way LRU, Write-Back) |
 | 6 | Anas Mohamed | 91240187 | |
