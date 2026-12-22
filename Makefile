@@ -108,8 +108,10 @@ coverage:
 	$(PYTHON) sw/run_coverage.py --sim $(BUILD_DIR)/cov/V$(TOP_MODULE) \
 	  --max-cycles $(MAX_CYCLES) --trap-vector $(TRAP_VECTOR) \
 	  --cov-dir $(BUILD_DIR)/cov/per_test
-	@if command -v verilator_coverage >/dev/null 2>&1; then \
+	@if command -v verilator_coverage >/dev/null 2>&1 && ls $(BUILD_DIR)/cov/per_test/*.dat >/dev/null 2>&1; then \
 	  verilator_coverage --write $(BUILD_DIR)/cov/merged.dat $(BUILD_DIR)/cov/per_test/*.dat; \
 	  verilator_coverage --annotate $(BUILD_DIR)/cov/annotated $(BUILD_DIR)/cov/merged.dat; \
 	  echo "Verilator coverage report written to $(BUILD_DIR)/cov/merged.dat"; \
+	else \
+	  echo "Note: No native Verilator .dat files produced (Verilator <= 5.020 --binary requires >= 5.022 for auto coverage.dat); custom functional coverage summary printed above."; \
 	fi

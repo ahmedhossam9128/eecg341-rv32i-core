@@ -93,11 +93,15 @@ def main():
             print(f"FAIL: {prog}")
             sys.exit(1)
 
-        if args.cov_dir and os.path.exists("coverage.dat"):
-            base = os.path.splitext(os.path.basename(prog))[0]
-            dst = os.path.join(args.cov_dir, f"cov_{base}.dat")
-            os.replace("coverage.dat", dst)
-            cov_files.append(dst)
+        if args.cov_dir:
+            cov_src = "coverage.dat" if os.path.exists("coverage.dat") else (
+                os.path.join("logs", "coverage.dat") if os.path.exists(os.path.join("logs", "coverage.dat")) else None
+            )
+            if cov_src:
+                base = os.path.splitext(os.path.basename(prog))[0]
+                dst = os.path.join(args.cov_dir, f"cov_{base}.dat")
+                os.replace(cov_src, dst)
+                cov_files.append(dst)
 
         for line in res.stdout.splitlines():
             if line.startswith("tb_core: ASSERT"):
