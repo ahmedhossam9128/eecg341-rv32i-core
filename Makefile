@@ -65,7 +65,7 @@ VFLAGS = --binary --timing --trace --assert -Wall \
          --top-module $(TOP_MODULE) \
          --Mdir $(BUILD_DIR)
 
-.PHONY: all build test assemble clean regress test-tlb
+.PHONY: all build test assemble clean regress test-tlb coverage
 
 all: test
 
@@ -101,3 +101,15 @@ test-tlb: build
 	$(SIM_BIN) +PROGRAM=$(BUILD_DIR)/remap.hex +PT_REMAP > $(BUILD_DIR)/remap.log
 	@grep "REMAP" $(BUILD_DIR)/remap.log
 	@grep -q "REMAP PASS" $(BUILD_DIR)/remap.log
+
+# Bonus: build with Verilator --coverage, run all programs, merge coverage.dat
+coverage:
+	$(VERILATOR) $(VFLAGS) --coverage --Mdir $(BUILD_DIR)/cov $(RTL_SRCS) $(TB_SRCS)
+	$(PYTHON) sw/run_coverage.py --sim $(BUILD_DIR)/cov/V$(TOP_MODULE) \
+	  --max-cycles $(MAX_CYCLES) --trap-vector $(TRAP_VECTOR) \
+	  --cov-dir $(BUILD_DIR)/cov/per_test
+	@if command -v verilator_coverage >/dev/null 2>&1; then \
+	  verilator_coverage --write $(BUILD_DIR)/cov/merged.dat $(BUILD_DIR)/cov/per_test/*.dat; \
+	  verilator_coverage --annotate $(BUILD_DIR)/cov/annotated $(BUILD_DIR)/cov/merged.dat; \
+	  echo "Verilator coverage report written to $(BUILD_DIR)/cov/merged.dat"; \
+	fi

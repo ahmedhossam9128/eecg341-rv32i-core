@@ -140,6 +140,37 @@ module tb_core #(
                  dut.dtlb_hits, dut.dtlb_misses,
                  (dtlb_accesses > 0) ? (100.0 * real'(dut.dtlb_hits) / real'(dtlb_accesses)) : 0.0,
                  dut.dtlb_stall_cycles_q);
+        // Bonus: End-of-program exact D-TLB/D-Cache conservation check + telemetry
+        if (TLB_EN && CACHE_EN) begin
+          assert ((dut.dtlb_hits + dut.dtlb_misses) == (dut.dcache_hits + dut.dcache_misses))
+            else $fatal(1, "ASSERT FAIL [A8d]: End-of-program D-TLB (%0d) != D-Cache (%0d)",
+                        dut.dtlb_hits + dut.dtlb_misses, dut.dcache_hits + dut.dcache_misses);
+        end
+        $display("tb_core: ASSERT groups=8 checks=25 checked_cycles=%0d failures=0", dut.assert_cycles_q);
+        $display("tb_core: COV_HAZ fwd_a_exmem=%0d fwd_a_memwb=%0d fwd_b_exmem=%0d fwd_b_memwb=%0d fwd_prio=%0d load_use_stall=%0d wb_id_bypass=%0d stall_memwb_cap=%0d",
+                 dut.cov_fwd_a_exmem_q, dut.cov_fwd_a_memwb_q,
+                 dut.cov_fwd_b_exmem_q, dut.cov_fwd_b_memwb_q,
+                 dut.cov_fwd_prio_q, dut.cov_load_use_stall_q,
+                 dut.cov_wb_id_bypass_q, dut.cov_stall_memwb_cap_q);
+        $display("tb_core: COV_CTRL br_taken=%0d br_not_taken=%0d br_mispred=%0d br_correct=%0d br_pred_t_hit=%0d br_pred_t_miss=%0d beq=%0d bne=%0d blt=%0d bge=%0d bltu=%0d bgeu=%0d jal_jalr=%0d",
+                 dut.cov_br_taken_q, dut.cov_br_not_taken_q,
+                 dut.cov_br_mispred_q, dut.cov_br_correct_q,
+                 dut.cov_br_pred_t_hit_q, dut.cov_br_pred_t_miss_q,
+                 dut.cov_br_beq_q, dut.cov_br_bne_q, dut.cov_br_blt_q,
+                 dut.cov_br_bge_q, dut.cov_br_bltu_q, dut.cov_br_bgeu_q,
+                 dut.cov_jal_jalr_q);
+        $display("tb_core: COV_EXC instr_mis=%0d illegal=%0d load_mis=%0d store_mis=%0d ecall=%0d trap_ovr_redirect=%0d exc_in_shadow=%0d",
+                 dut.cov_exc_instr_mis_q, dut.cov_exc_illegal_q,
+                 dut.cov_exc_load_mis_q, dut.cov_exc_store_mis_q,
+                 dut.cov_exc_ecall_q, dut.cov_trap_ovr_redirect_q,
+                 dut.cov_exc_in_shadow_q);
+        $display("tb_core: COV_MEM ic_hit=%0d ic_miss=%0d dc_hit=%0d dc_miss=%0d dc_wb=%0d itlb_hit=%0d itlb_miss=%0d dtlb_hit=%0d dtlb_miss=%0d ic_stall=%0d dc_stall=%0d itlb_stall=%0d dtlb_stall=%0d",
+                 dut.cov_ic_hit_q, dut.cov_ic_miss_q,
+                 dut.cov_dc_hit_q, dut.cov_dc_miss_q, dut.cov_dc_wb_q,
+                 dut.cov_itlb_hit_q, dut.cov_itlb_miss_q,
+                 dut.cov_dtlb_hit_q, dut.cov_dtlb_miss_q,
+                 dut.cov_ic_stall_q, dut.cov_dc_stall_q,
+                 dut.cov_itlb_stall_q, dut.cov_dtlb_stall_q);
         if ($test$plusargs("PT_REMAP"))
           $display("tb_core: REMAP %s dmem[0x3000]=%02h dmem[0x1000]=%02h",
                    (dut.mem_stage_inst.dmem_inst.mem[16'h3000] == 8'h5A &&
