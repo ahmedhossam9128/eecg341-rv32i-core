@@ -18,7 +18,7 @@
 | 3 | Al-Baraa Mohamed | 91240168 | Phase 3 (Part 2): I-TLB & D-TLB (FIFO / True-LRU), Single-Level Page Walker & Verification |
 | 4 | Omar Ibrahim | 91240489 | Phase 2 (Part 2): 2-Bit BHT + Tagged BTB Branch Predictor |
 | 5 | Badr Eldin Hossam | 91240205 | Phase 3 (Part 1): I-Cache & D-Cache (DM / 2-Way LRU, Write-Back) |
-| 6 | Anas Mohamed | 91240187 | |
+| 6 | Anas Mohamed | 91240187 | Bonus: Pipeline Assertions & Functional Coverage |
 
 ---
 
@@ -238,13 +238,43 @@ All starter grading interfaces (`core_top` ports, `memwb_*_q`, `dut.if_stage_ins
 
 ## 4. Bonus: Assertions & Functional Coverage (Optional)
 
-*(Complete this section if your group attempted the Bonus track.)*
+Implemented inside `rtl/core_top.sv` (under `` `ifndef SYNTHESIS `` so RTL stays synthesizable and all existing grading interfaces remain untouched), reported by `tb/tb_core.sv`, and aggregated across the full regression by `sw/run_coverage.py` and `make coverage`.
 
 ### 4.1 Pipeline Invariants & Assertions
-List the Verilator-compatible assertions (`assert(...)` / clocked checks) added (e.g., no instruction retires twice, no forwarding from squashed instructions, PC redirect within $N$ cycles on exception).
+All assertions use Verilator 5-compatible immediate clocked `assert (...) else $fatal(1, ...)` checks inside `always_ff @(posedge clk or negedge rst_n)` (plus one end-of-program exact conservation check in `tb/tb_core.sv`), organized into **8 invariant groups (25 checks)**:
+
+| ID | Pipeline Invariant | Checks | Property Verified |
+| :--- | :--- | :---: | :--- |
+| **A1** | No double-retirement (`A1a`, `A1b`) | 2 | `MEM/WB` is forced invalid after `mem_stall` or `trap_taken_mem`; no instruction PC retires on two consecutive cycles. |
+| **A2** | Legal forwarding & priority (`A2a`–`A2c`) | 7 | Neither `fwd_a_sel` nor `fwd_b_sel` forwards from invalid, trapping, or `x0` slots; `2'b11` never occurs; `EX/MEM` (`2'b01`) strictly overrides `MEM/WB` (`2'b10`). |
+| **A3** | Bounded precise exception redirect (`A3a`–`A3c`) | 3 | On `trap_taken_mem`: next-cycle `PC == TRAP_VECTOR`, all 4 pipeline stages (`IF/ID`, `ID/EX`, `EX/MEM`, `MEM/WB`) are flushed, `trap_count_q` increments by 1, younger `redirect_ex`/`bp_update_en`/`mem_stall` are suppressed, and `mcause` is a valid RV32I code (`0, 2, 4, 6, 11`). |
+| **A4** | `x0` hardwired to zero | 2 | Reading `rs1 == x0` or `rs2 == x0` in ID always returns `32'd0`. |
+| **A5** | Inert pipeline bubble | 3 | Every invalid `ID/EX`, `EX/MEM`, and `MEM/WB` slot carries all-zero (`'0`) control signals. |
+| **A6** | EX redirect & BP-update gating (`A6a`, `A6b`) | 2 | On `redirect_ex`: next-cycle `PC == redirect_target` and `IF/ID` + `ID/EX` are flushed. `bp_update_en` fires only for valid, non-faulting, non-trapping, non-stalled branches. |
+| **A7** | Load-use stall correctness (`A7a`, `A7b`) | 2 | `stall_if`, `stall_id`, and `bubble_ex` move in lockstep only on valid, non-faulting loads with `rd != x0` matching `rs1`/`rs2`; holds `IF/ID` and injects a bubble into `ID/EX`. |
+| **A8** | Memory hierarchy invariants (`A8a`–`A8d`) | 4 | `itlb_stall ⇒ if_stall`; `dtlb_stall ⇒ mem_stall`; per-cycle D-TLB/D-Cache access skew stays within `[-1, +1]`; end-of-program exact equality `dtlb_hits + dtlb_misses == dcache_hits + dcache_misses`. |
+
+* **Regression Result:** **24/24 programs PASS** against `sw/golden_model.py` (`--trap-vector 0x100`), **2,812 checked clock cycles**, **0 assertion failures** (verified locally in ModelSim - Intel FPGA Edition 10.5b `vlog -sv` / `vsim -c` with `0 Errors, 0 Warnings` on `core_top.sv` and `tb_core.sv`).
 
 ### 4.2 Functional Coverage Results
-Report the coverage points exercised (hazard types, exception causes, branch outcomes, cache/TLB hits and misses) using Verilator `--coverage` or custom cover counters.
+Every coverpoint is instrumented with both a native Verilator `cover (...)` statement (collected via `make coverage` / `--coverage`) and an exact counter printed by `tb/tb_core.sv` (`COV_HAZ`, `COV_CTRL`, `COV_EXC`, `COV_MEM`) and aggregated by `sw/run_coverage.py`. Across all 24 tests in `tb/programs/*.s` (`BP_EN=1, CACHE_EN=1, TLB_EN=1`):
+
+* **TOTAL FUNCTIONAL COVERAGE: 41/41 (100.00%)**
+
+| Group | Covered | Coverpoint Counts (Summed Across 24 Tests) |
+| :--- | :---: | :--- |
+| **Hazards & Forwarding** | **8/8** | `fwd_a_exmem=184`, `fwd_a_memwb=125`, `fwd_b_exmem=97`, `fwd_b_memwb=289`, `fwd_prio=5`, `load_use_stall=145`, `wb_id_bypass=223`, `stall_memwb_cap=3` |
+| **Branches, Jumps & Predictor** | **13/13** | `br_taken=195`, `br_not_taken=68`, `br_mispred=75`, `br_correct=188`, `br_pred_t_hit=153`, `br_pred_t_miss=33`, `beq=65`, `bne=188`, `blt=3`, `bge=3`, `bltu=2`, `bgeu=2`, `jal_jalr=17` |
+| **Precise Exceptions & Squashing** | **7/7** | `instr_mis=1`, `illegal=2`, `load_mis=3`, `store_mis=3`, `ecall=1`, `trap_ovr_redirect=1`, `exc_in_shadow=1` |
+| **Memory Hierarchy (Cache & TLB)** | **13/13** | `ic_hit=1387`, `ic_miss=139`, `dc_hit=318`, `dc_miss=49`, `dc_wb=4`, `itlb_hit=1501`, `itlb_miss=24`, `dtlb_hit=339`, `dtlb_miss=28`, `ic_stall=608`, `dc_stall=261`, `itlb_stall=73`, `dtlb_stall=84` |
+
+To collect native Verilator coverage reports (`coverage.dat` + annotated sources) on Linux/WSL with Verilator 5.0+:
+```bash
+make coverage
+```
 
 ### 4.3 Explicit AI Usage (Bonus)
-* **Tool(s) Used / Prompts / Verification & Corrections:**
+* **Tool(s) Used:** Antigravity (Gemini)
+* **Prompts / Questions Asked:** Designing and implementing the Bonus track (Verilator-compatible pipeline invariant assertions and functional coverage across hazards, branches, exceptions, and cache/TLB events) on a separate branch (`bonus-assertions-coverage`), building a coverage aggregation script, running all 24 tests, and documenting results in Section 4.
+* **AI Output Summary:** Added 8 invariant groups (25 assertion checks) and 41 dual-instrumented coverpoints (`cover (...)` + custom counters) in `rtl/core_top.sv` (`ifndef SYNTHESIS`), added end-of-program D-TLB/D-Cache conservation assertion and telemetry lines in `tb/tb_core.sv`, added `make coverage` target in `Makefile`, and created `sw/run_coverage.py`.
+* **Verification & Corrections:** Carefully traced the 1-cycle timing skew between `cache.sv` (`S_REFILL -> S_RESPOND` increments `miss_count_q` one cycle before `resp_ready`) and `tlb.sv` (`hit_count_q` increments on `resp_accept`) to avoid a false positive in `A8c` (bounded `[-1, +1]` during execution, exact equality at `EBREAK`). Fixed initial comment/label counts (`35 -> 41` coverpoints, `18 -> 25` assertion checks). Verified compilation (`0 Errors, 0 Warnings` on `core_top.sv` & `tb_core.sv`) and ran all 24 programs in ModelSim 10.5b against `sw/golden_model.py` (`24/24 PASS`, `2,812` checked cycles, `0` assertion failures, `41/41 = 100.00%` coverage). *(Note: Verilator 5 was not installed in this local environment; re-run `make regress` and `make coverage` on Verilator 5.0+ before final submission.)*

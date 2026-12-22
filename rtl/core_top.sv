@@ -574,4 +574,475 @@ module core_top import rv32i_pkg::*; #(
       .bubble_ex      (bubble_ex)
   );
 
+`ifndef SYNTHESIS
+  // ============================================================
+  // Bonus: Verilator-Compatible Assertions & Functional Coverage
+  // ------------------------------------------------------------
+  // Invariants checked every clock edge after reset:
+  //   A1: No double-retirement (bubble after mem_stall/trap; no
+  //       back-to-back identical retiring PC)
+  //   A2: Legal forwarding only (no forwarding from invalid,
+  //       trapping, or x0 slots; EX/MEM beats MEM/WB)
+  //   A3: Bounded 1-cycle precise exception redirect, full flush,
+  //       EX redirect/BP-update suppression, legal mcause
+  //   A4: x0 reads are always zero
+  //   A5: Inert bubble invariant (invalid stage => ctrl == '0)
+  //   A6: EX redirect flushes IF/ID + ID/EX and updates PC in 1
+  //       cycle; BP updates gated to valid, non-trapping branches
+  //   A7: Load-use stall lockstep, x0/fault guard, IF/ID hold &
+  //       ID/EX bubble injection
+  //   A8: Memory hierarchy invariants (TLB stall implies stage
+  //       stall; D-TLB/D-Cache access difference within [-1, +1])
+  //
+  // Functional coverage tracked via both native Verilator
+  // `cover (...)` statements (--coverage) and custom counters
+  // printed by tb/tb_core.sv.
+  // ============================================================
+
+  // Previous-cycle shadow registers for temporal invariants & deltas
+  logic        prev_mem_stall_or_trap_q;
+  logic        prev_retire_valid_q;
+  logic [31:0] prev_retire_pc4_q;
+  logic        prev_trap_taken_q;
+  logic [31:0] prev_trap_count_q;
+  logic        prev_redirect_ex_q;
+  logic [31:0] prev_redirect_target_q;
+  logic        prev_load_use_active_q;
+  logic        prev_ifid_valid_q;
+  logic [31:0] prev_ifid_pc_q;
+  logic [31:0] prev_icache_hits_q, prev_icache_misses_q;
+  logic [31:0] prev_dcache_hits_q, prev_dcache_misses_q, prev_dcache_wb_q;
+  logic [31:0] prev_itlb_hits_q, prev_itlb_misses_q;
+  logic [31:0] prev_dtlb_hits_q, prev_dtlb_misses_q;
+
+  // Assertion evaluation counter (reported by tb_core)
+  logic [31:0] assert_cycles_q;
+
+  // Custom functional coverage counters (41 coverpoints across 4 groups)
+  // Group 1: Hazards & Forwarding (8)
+  logic [31:0] cov_fwd_a_exmem_q, cov_fwd_a_memwb_q;
+  logic [31:0] cov_fwd_b_exmem_q, cov_fwd_b_memwb_q;
+  logic [31:0] cov_fwd_prio_q, cov_load_use_stall_q;
+  logic [31:0] cov_wb_id_bypass_q, cov_stall_memwb_cap_q;
+
+  // Group 2: Branches, Jumps & Predictor (11)
+  logic [31:0] cov_br_taken_q, cov_br_not_taken_q;
+  logic [31:0] cov_br_mispred_q, cov_br_correct_q;
+  logic [31:0] cov_br_pred_t_hit_q, cov_br_pred_t_miss_q;
+  logic [31:0] cov_br_beq_q, cov_br_bne_q, cov_br_blt_q;
+  logic [31:0] cov_br_bge_q, cov_br_bltu_q, cov_br_bgeu_q;
+  logic [31:0] cov_jal_jalr_q;
+
+  // Group 3: Precise Exceptions & Squashing (7)
+  logic [31:0] cov_exc_instr_mis_q, cov_exc_illegal_q;
+  logic [31:0] cov_exc_load_mis_q, cov_exc_store_mis_q;
+  logic [31:0] cov_exc_ecall_q;
+  logic [31:0] cov_trap_ovr_redirect_q, cov_exc_in_shadow_q;
+
+  // Group 4: Memory Hierarchy — Cache & TLB (13)
+  logic [31:0] cov_ic_hit_q, cov_ic_miss_q;
+  logic [31:0] cov_dc_hit_q, cov_dc_miss_q, cov_dc_wb_q;
+  logic [31:0] cov_itlb_hit_q, cov_itlb_miss_q;
+  logic [31:0] cov_dtlb_hit_q, cov_dtlb_miss_q;
+  logic [31:0] cov_ic_stall_q, cov_dc_stall_q;
+  logic [31:0] cov_itlb_stall_q, cov_dtlb_stall_q;
+
+  // Helper combinational predicates for assertions and coverage
+  logic exmem_fwd_ok, memwb_fwd_ok;
+  logic fwd_prio_a, fwd_prio_b;
+  logic signed [32:0] d_acc_diff;
+  logic load_use_active;
+  logic ex_is_valid_ctrl;
+
+  assign exmem_fwd_ok     = exmem_valid_q && !trap_taken_mem &&
+                            exmem_ctrl_q.reg_write && (exmem_rd_addr_q != 5'd0);
+  assign memwb_fwd_ok     = memwb_valid_q &&
+                            memwb_ctrl_q.reg_write && (memwb_rd_addr_q != 5'd0);
+  assign fwd_prio_a       = exmem_fwd_ok && memwb_fwd_ok &&
+                            (exmem_rd_addr_q == idex_rs1_addr_q) &&
+                            (memwb_rd_addr_q == idex_rs1_addr_q);
+  assign fwd_prio_b       = exmem_fwd_ok && memwb_fwd_ok &&
+                            (exmem_rd_addr_q == idex_rs2_addr_q) &&
+                            (memwb_rd_addr_q == idex_rs2_addr_q);
+  assign d_acc_diff       = $signed({1'b0, dtlb_hits} + {1'b0, dtlb_misses}) -
+                            $signed({1'b0, dcache_hits} + {1'b0, dcache_misses});
+  assign load_use_active  = stall_id && !mem_stall && !trap_taken_mem && !redirect_ex;
+  assign ex_is_valid_ctrl = idex_valid_q && !idex_exc_valid_q && !mem_stall && !trap_taken_mem;
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      prev_mem_stall_or_trap_q <= 1'b0;
+      prev_retire_valid_q      <= 1'b0;
+      prev_retire_pc4_q        <= 32'd0;
+      prev_trap_taken_q        <= 1'b0;
+      prev_trap_count_q        <= 32'd0;
+      prev_redirect_ex_q       <= 1'b0;
+      prev_redirect_target_q   <= 32'd0;
+      prev_load_use_active_q   <= 1'b0;
+      prev_ifid_valid_q        <= 1'b0;
+      prev_ifid_pc_q           <= 32'd0;
+      prev_icache_hits_q       <= 32'd0;
+      prev_icache_misses_q     <= 32'd0;
+      prev_dcache_hits_q       <= 32'd0;
+      prev_dcache_misses_q     <= 32'd0;
+      prev_dcache_wb_q         <= 32'd0;
+      prev_itlb_hits_q         <= 32'd0;
+      prev_itlb_misses_q       <= 32'd0;
+      prev_dtlb_hits_q         <= 32'd0;
+      prev_dtlb_misses_q       <= 32'd0;
+
+      assert_cycles_q          <= 32'd0;
+
+      cov_fwd_a_exmem_q        <= 32'd0;
+      cov_fwd_a_memwb_q        <= 32'd0;
+      cov_fwd_b_exmem_q        <= 32'd0;
+      cov_fwd_b_memwb_q        <= 32'd0;
+      cov_fwd_prio_q           <= 32'd0;
+      cov_load_use_stall_q     <= 32'd0;
+      cov_wb_id_bypass_q       <= 32'd0;
+      cov_stall_memwb_cap_q    <= 32'd0;
+
+      cov_br_taken_q           <= 32'd0;
+      cov_br_not_taken_q       <= 32'd0;
+      cov_br_mispred_q         <= 32'd0;
+      cov_br_correct_q         <= 32'd0;
+      cov_br_pred_t_hit_q      <= 32'd0;
+      cov_br_pred_t_miss_q     <= 32'd0;
+      cov_br_beq_q             <= 32'd0;
+      cov_br_bne_q             <= 32'd0;
+      cov_br_blt_q             <= 32'd0;
+      cov_br_bge_q             <= 32'd0;
+      cov_br_bltu_q            <= 32'd0;
+      cov_br_bgeu_q            <= 32'd0;
+      cov_jal_jalr_q           <= 32'd0;
+
+      cov_exc_instr_mis_q      <= 32'd0;
+      cov_exc_illegal_q        <= 32'd0;
+      cov_exc_load_mis_q       <= 32'd0;
+      cov_exc_store_mis_q      <= 32'd0;
+      cov_exc_ecall_q          <= 32'd0;
+      cov_trap_ovr_redirect_q  <= 32'd0;
+      cov_exc_in_shadow_q      <= 32'd0;
+
+      cov_ic_hit_q             <= 32'd0;
+      cov_ic_miss_q            <= 32'd0;
+      cov_dc_hit_q             <= 32'd0;
+      cov_dc_miss_q            <= 32'd0;
+      cov_dc_wb_q              <= 32'd0;
+      cov_itlb_hit_q           <= 32'd0;
+      cov_itlb_miss_q          <= 32'd0;
+      cov_dtlb_hit_q           <= 32'd0;
+      cov_dtlb_miss_q          <= 32'd0;
+      cov_ic_stall_q           <= 32'd0;
+      cov_dc_stall_q           <= 32'd0;
+      cov_itlb_stall_q         <= 32'd0;
+      cov_dtlb_stall_q         <= 32'd0;
+    end else begin
+      assert_cycles_q <= assert_cycles_q + 32'd1;
+
+      // ---------- Pipeline Invariant Assertions ----------
+      // A1a: Bubble injected into MEM/WB after mem_stall or trap_taken_mem
+      if (prev_mem_stall_or_trap_q) begin
+        assert (!memwb_valid_q)
+          else $fatal(1, "ASSERT FAIL [A1a]: MEM/WB valid after mem_stall/trap (double-retirement risk)");
+      end
+
+      // A1b: No instruction retires on two consecutive cycles
+      if (memwb_valid_q && prev_retire_valid_q) begin
+        assert (memwb_pc4_q != prev_retire_pc4_q)
+          else $fatal(1, "ASSERT FAIL [A1b]: Double retirement detected at PC=0x%08h",
+                      memwb_pc4_q - 32'd4);
+      end
+
+      // A2a/b: Never forward from invalid, trapping, or x0 slots
+      if (fwd_a_sel == 2'b01) begin
+        assert (exmem_fwd_ok && (exmem_rd_addr_q == idex_rs1_addr_q))
+          else $fatal(1, "ASSERT FAIL [A2a]: Illegal EX/MEM->EX fwd_a (valid=%0b trap=%0b we=%0b rd=%0d rs1=%0d)",
+                      exmem_valid_q, trap_taken_mem, exmem_ctrl_q.reg_write,
+                      exmem_rd_addr_q, idex_rs1_addr_q);
+      end
+      if (fwd_b_sel == 2'b01) begin
+        assert (exmem_fwd_ok && (exmem_rd_addr_q == idex_rs2_addr_q))
+          else $fatal(1, "ASSERT FAIL [A2a]: Illegal EX/MEM->EX fwd_b (valid=%0b trap=%0b we=%0b rd=%0d rs2=%0d)",
+                      exmem_valid_q, trap_taken_mem, exmem_ctrl_q.reg_write,
+                      exmem_rd_addr_q, idex_rs2_addr_q);
+      end
+      if (fwd_a_sel == 2'b10) begin
+        assert (memwb_fwd_ok && (memwb_rd_addr_q == idex_rs1_addr_q))
+          else $fatal(1, "ASSERT FAIL [A2b]: Illegal MEM/WB->EX fwd_a (valid=%0b we=%0b rd=%0d rs1=%0d)",
+                      memwb_valid_q, memwb_ctrl_q.reg_write, memwb_rd_addr_q, idex_rs1_addr_q);
+      end
+      if (fwd_b_sel == 2'b10) begin
+        assert (memwb_fwd_ok && (memwb_rd_addr_q == idex_rs2_addr_q))
+          else $fatal(1, "ASSERT FAIL [A2b]: Illegal MEM/WB->EX fwd_b (valid=%0b we=%0b rd=%0d rs2=%0d)",
+                      memwb_valid_q, memwb_ctrl_q.reg_write, memwb_rd_addr_q, idex_rs2_addr_q);
+      end
+
+      // A2c: Valid forwarding encodings and EX/MEM priority over MEM/WB
+      assert ((fwd_a_sel != 2'b11) && (fwd_b_sel != 2'b11))
+        else $fatal(1, "ASSERT FAIL [A2c]: Reserved forwarding select 2'b11 (a=%0b b=%0b)",
+                    fwd_a_sel, fwd_b_sel);
+      if (exmem_fwd_ok && (exmem_rd_addr_q == idex_rs1_addr_q)) begin
+        assert (fwd_a_sel == 2'b01)
+          else $fatal(1, "ASSERT FAIL [A2c]: EX/MEM priority violated on fwd_a (got %0b)", fwd_a_sel);
+      end
+      if (exmem_fwd_ok && (exmem_rd_addr_q == idex_rs2_addr_q)) begin
+        assert (fwd_b_sel == 2'b01)
+          else $fatal(1, "ASSERT FAIL [A2c]: EX/MEM priority violated on fwd_b (got %0b)", fwd_b_sel);
+      end
+
+      // A3a: Bounded 1-cycle trap redirect & complete pipeline flush
+      if (prev_trap_taken_q) begin
+        assert ((if_pc == TRAP_VECTOR) &&
+                !ifid_valid_q && !idex_valid_q && !exmem_valid_q && !memwb_valid_q &&
+                (trap_count_q == prev_trap_count_q + 32'd1))
+          else $fatal(1, "ASSERT FAIL [A3a]: Trap redirect/flush failed (pc=0x%08h v=%0b%0b%0b%0b traps=%0d/%0d)",
+                      if_pc, ifid_valid_q, idex_valid_q, exmem_valid_q, memwb_valid_q,
+                      trap_count_q, prev_trap_count_q);
+      end
+
+      // A3b: Older MEM trap suppresses younger EX redirect, BP update, and mem_stall
+      if (trap_taken_mem) begin
+        assert (!redirect_ex && !bp_update_en && !mem_stall)
+          else $fatal(1, "ASSERT FAIL [A3b]: Trap did not suppress redirect=%0b bp_upd=%0b mem_stall=%0b",
+                      redirect_ex, bp_update_en, mem_stall);
+      end
+
+      // A3c: Exception cause is a valid RV32I code
+      if (trap_taken_mem) begin
+        assert ((trap_cause_mem == EXC_INSTR_MISALIGNED) ||
+                (trap_cause_mem == EXC_ILLEGAL_INSTR)    ||
+                (trap_cause_mem == EXC_LOAD_MISALIGNED)  ||
+                (trap_cause_mem == EXC_STORE_MISALIGNED) ||
+                (trap_cause_mem == EXC_ECALL))
+          else $fatal(1, "ASSERT FAIL [A3c]: Invalid mcause=%0d", trap_cause_mem);
+      end
+
+      // A4: Register x0 always reads as zero
+      if (id_rs1_addr == 5'd0) begin
+        assert (id_rs1_data == 32'd0)
+          else $fatal(1, "ASSERT FAIL [A4]: x0 rs1 read non-zero (0x%08h)", id_rs1_data);
+      end
+      if (id_rs2_addr == 5'd0) begin
+        assert (id_rs2_data == 32'd0)
+          else $fatal(1, "ASSERT FAIL [A4]: x0 rs2 read non-zero (0x%08h)", id_rs2_data);
+      end
+
+      // A5: Invalid pipeline slots carry inert all-zero control
+      if (!idex_valid_q) begin
+        assert (idex_ctrl_q == '0)
+          else $fatal(1, "ASSERT FAIL [A5]: Non-zero ctrl in invalid ID/EX slot");
+      end
+      if (!exmem_valid_q) begin
+        assert (exmem_ctrl_q == '0)
+          else $fatal(1, "ASSERT FAIL [A5]: Non-zero ctrl in invalid EX/MEM slot");
+      end
+      if (!memwb_valid_q) begin
+        assert (memwb_ctrl_q == '0)
+          else $fatal(1, "ASSERT FAIL [A5]: Non-zero ctrl in invalid MEM/WB slot");
+      end
+
+      // A6a: EX redirect redirects PC and flushes IF/ID + ID/EX within 1 cycle
+      if (prev_redirect_ex_q) begin
+        assert ((if_pc == prev_redirect_target_q) && !ifid_valid_q && !idex_valid_q)
+          else $fatal(1, "ASSERT FAIL [A6a]: EX redirect mismatch (pc=0x%08h exp=0x%08h ifid_v=%0b idex_v=%0b)",
+                      if_pc, prev_redirect_target_q, ifid_valid_q, idex_valid_q);
+      end
+
+      // A6b: Branch predictor updates only on valid, non-trapping, non-stalled branches
+      if (bp_update_en) begin
+        assert (idex_valid_q && !idex_exc_valid_q && idex_ctrl_q.is_branch &&
+                !trap_taken_mem && !mem_stall)
+          else $fatal(1, "ASSERT FAIL [A6b]: Illegal branch predictor update");
+      end
+
+      // A7a: Load-use stall outputs lockstep and guarded against x0/bubbles/faults
+      if (stall_id) begin
+        assert (stall_if && bubble_ex && idex_valid_q && !idex_exc_valid_q &&
+                idex_ctrl_q.mem_read && (idex_rd_addr_q != 5'd0) &&
+                ((idex_rd_addr_q == id_rs1_addr) || (idex_rd_addr_q == id_rs2_addr)))
+          else $fatal(1, "ASSERT FAIL [A7a]: Illegal load-use stall (rd=%0d rs1=%0d rs2=%0d)",
+                      idex_rd_addr_q, id_rs1_addr, id_rs2_addr);
+      end
+
+      // A7b: Load-use stall holds IF/ID and injects a bubble into ID/EX
+      if (prev_load_use_active_q) begin
+        assert (!idex_valid_q && (ifid_valid_q == prev_ifid_valid_q) &&
+                (ifid_pc_q == prev_ifid_pc_q))
+          else $fatal(1, "ASSERT FAIL [A7b]: Load-use stall failed to hold IF/ID or bubble ID/EX");
+      end
+
+      // A8: Memory hierarchy invariants (TLB stalls propagate; D-access delta bounded)
+      if (itlb_stall) begin
+        assert (if_stall)
+          else $fatal(1, "ASSERT FAIL [A8a]: itlb_stall without if_stall");
+      end
+      if (dtlb_stall) begin
+        assert (mem_stall)
+          else $fatal(1, "ASSERT FAIL [A8b]: dtlb_stall without mem_stall");
+      end
+      if (TLB_EN && CACHE_EN) begin
+        assert ((d_acc_diff >= -33'sd1) && (d_acc_diff <= 33'sd1))
+          else $fatal(1, "ASSERT FAIL [A8c]: D-TLB/D-Cache access skew out of bounds (diff=%0d)",
+                      d_acc_diff);
+      end
+
+      // ---------- Functional Coverage (cover + counters) ----------
+      // Group 1: Hazards & Forwarding
+      cover (ex_is_valid_ctrl && (fwd_a_sel == 2'b01));
+      if (ex_is_valid_ctrl && (fwd_a_sel == 2'b01)) cov_fwd_a_exmem_q <= cov_fwd_a_exmem_q + 32'd1;
+
+      cover (ex_is_valid_ctrl && (fwd_a_sel == 2'b10));
+      if (ex_is_valid_ctrl && (fwd_a_sel == 2'b10)) cov_fwd_a_memwb_q <= cov_fwd_a_memwb_q + 32'd1;
+
+      cover (ex_is_valid_ctrl && (fwd_b_sel == 2'b01));
+      if (ex_is_valid_ctrl && (fwd_b_sel == 2'b01)) cov_fwd_b_exmem_q <= cov_fwd_b_exmem_q + 32'd1;
+
+      cover (ex_is_valid_ctrl && (fwd_b_sel == 2'b10));
+      if (ex_is_valid_ctrl && (fwd_b_sel == 2'b10)) cov_fwd_b_memwb_q <= cov_fwd_b_memwb_q + 32'd1;
+
+      cover (ex_is_valid_ctrl && (fwd_prio_a || fwd_prio_b));
+      if (ex_is_valid_ctrl && (fwd_prio_a || fwd_prio_b)) cov_fwd_prio_q <= cov_fwd_prio_q + 32'd1;
+
+      cover (load_use_active);
+      if (load_use_active) cov_load_use_stall_q <= cov_load_use_stall_q + 32'd1;
+
+      cover (wb_rd_we && (wb_rd_addr != 5'd0) && ifid_valid_q &&
+             !mem_stall && !trap_taken_mem && !redirect_ex &&
+             ((wb_rd_addr == id_rs1_addr) || (wb_rd_addr == id_rs2_addr)));
+      if (wb_rd_we && (wb_rd_addr != 5'd0) && ifid_valid_q &&
+          !mem_stall && !trap_taken_mem && !redirect_ex &&
+          ((wb_rd_addr == id_rs1_addr) || (wb_rd_addr == id_rs2_addr)))
+        cov_wb_id_bypass_q <= cov_wb_id_bypass_q + 32'd1;
+
+      cover (mem_stall && idex_valid_q && ((fwd_a_sel == 2'b10) || (fwd_b_sel == 2'b10)));
+      if (mem_stall && idex_valid_q && ((fwd_a_sel == 2'b10) || (fwd_b_sel == 2'b10)))
+        cov_stall_memwb_cap_q <= cov_stall_memwb_cap_q + 32'd1;
+
+      // Group 2: Branches, Jumps & Predictor
+      cover (bp_update_en && ex_branch_taken);
+      if (bp_update_en && ex_branch_taken) cov_br_taken_q <= cov_br_taken_q + 32'd1;
+
+      cover (bp_update_en && !ex_branch_taken);
+      if (bp_update_en && !ex_branch_taken) cov_br_not_taken_q <= cov_br_not_taken_q + 32'd1;
+
+      cover (ex_branch_mispred);
+      if (ex_branch_mispred) cov_br_mispred_q <= cov_br_mispred_q + 32'd1;
+
+      cover (bp_update_en && !ex_redirect_valid);
+      if (bp_update_en && !ex_redirect_valid) cov_br_correct_q <= cov_br_correct_q + 32'd1;
+
+      cover (bp_update_en && idex_pred_taken_q && ex_branch_taken && !ex_redirect_valid);
+      if (bp_update_en && idex_pred_taken_q && ex_branch_taken && !ex_redirect_valid)
+        cov_br_pred_t_hit_q <= cov_br_pred_t_hit_q + 32'd1;
+
+      cover (bp_update_en && idex_pred_taken_q && ex_redirect_valid);
+      if (bp_update_en && idex_pred_taken_q && ex_redirect_valid)
+        cov_br_pred_t_miss_q <= cov_br_pred_t_miss_q + 32'd1;
+
+      cover (bp_update_en && (idex_ctrl_q.branch_funct3 == 3'b000));
+      if (bp_update_en && (idex_ctrl_q.branch_funct3 == 3'b000)) cov_br_beq_q <= cov_br_beq_q + 32'd1;
+      cover (bp_update_en && (idex_ctrl_q.branch_funct3 == 3'b001));
+      if (bp_update_en && (idex_ctrl_q.branch_funct3 == 3'b001)) cov_br_bne_q <= cov_br_bne_q + 32'd1;
+      cover (bp_update_en && (idex_ctrl_q.branch_funct3 == 3'b100));
+      if (bp_update_en && (idex_ctrl_q.branch_funct3 == 3'b100)) cov_br_blt_q <= cov_br_blt_q + 32'd1;
+      cover (bp_update_en && (idex_ctrl_q.branch_funct3 == 3'b101));
+      if (bp_update_en && (idex_ctrl_q.branch_funct3 == 3'b101)) cov_br_bge_q <= cov_br_bge_q + 32'd1;
+      cover (bp_update_en && (idex_ctrl_q.branch_funct3 == 3'b110));
+      if (bp_update_en && (idex_ctrl_q.branch_funct3 == 3'b110)) cov_br_bltu_q <= cov_br_bltu_q + 32'd1;
+      cover (bp_update_en && (idex_ctrl_q.branch_funct3 == 3'b111));
+      if (bp_update_en && (idex_ctrl_q.branch_funct3 == 3'b111)) cov_br_bgeu_q <= cov_br_bgeu_q + 32'd1;
+
+      cover (ex_is_valid_ctrl && idex_ctrl_q.is_jump);
+      if (ex_is_valid_ctrl && idex_ctrl_q.is_jump) cov_jal_jalr_q <= cov_jal_jalr_q + 32'd1;
+
+      // Group 3: Precise Exceptions & Squashing
+      cover (trap_taken_mem && (trap_cause_mem == EXC_INSTR_MISALIGNED));
+      if (trap_taken_mem && (trap_cause_mem == EXC_INSTR_MISALIGNED))
+        cov_exc_instr_mis_q <= cov_exc_instr_mis_q + 32'd1;
+
+      cover (trap_taken_mem && (trap_cause_mem == EXC_ILLEGAL_INSTR));
+      if (trap_taken_mem && (trap_cause_mem == EXC_ILLEGAL_INSTR))
+        cov_exc_illegal_q <= cov_exc_illegal_q + 32'd1;
+
+      cover (trap_taken_mem && (trap_cause_mem == EXC_LOAD_MISALIGNED));
+      if (trap_taken_mem && (trap_cause_mem == EXC_LOAD_MISALIGNED))
+        cov_exc_load_mis_q <= cov_exc_load_mis_q + 32'd1;
+
+      cover (trap_taken_mem && (trap_cause_mem == EXC_STORE_MISALIGNED));
+      if (trap_taken_mem && (trap_cause_mem == EXC_STORE_MISALIGNED))
+        cov_exc_store_mis_q <= cov_exc_store_mis_q + 32'd1;
+
+      cover (trap_taken_mem && (trap_cause_mem == EXC_ECALL));
+      if (trap_taken_mem && (trap_cause_mem == EXC_ECALL))
+        cov_exc_ecall_q <= cov_exc_ecall_q + 32'd1;
+
+      cover (trap_taken_mem && idex_valid_q && !idex_exc_valid_q && ex_redirect_valid);
+      if (trap_taken_mem && idex_valid_q && !idex_exc_valid_q && ex_redirect_valid)
+        cov_trap_ovr_redirect_q <= cov_trap_ovr_redirect_q + 32'd1;
+
+      cover (redirect_ex && ifid_valid_q && id_exc_valid);
+      if (redirect_ex && ifid_valid_q && id_exc_valid)
+        cov_exc_in_shadow_q <= cov_exc_in_shadow_q + 32'd1;
+
+      // Group 4: Memory Hierarchy — Cache & TLB
+      cover (icache_hits > prev_icache_hits_q);
+      if (icache_hits > prev_icache_hits_q) cov_ic_hit_q <= cov_ic_hit_q + 32'd1;
+      cover (icache_misses > prev_icache_misses_q);
+      if (icache_misses > prev_icache_misses_q) cov_ic_miss_q <= cov_ic_miss_q + 32'd1;
+
+      cover (dcache_hits > prev_dcache_hits_q);
+      if (dcache_hits > prev_dcache_hits_q) cov_dc_hit_q <= cov_dc_hit_q + 32'd1;
+      cover (dcache_misses > prev_dcache_misses_q);
+      if (dcache_misses > prev_dcache_misses_q) cov_dc_miss_q <= cov_dc_miss_q + 32'd1;
+      cover (dcache_writebacks > prev_dcache_wb_q);
+      if (dcache_writebacks > prev_dcache_wb_q) cov_dc_wb_q <= cov_dc_wb_q + 32'd1;
+
+      cover (itlb_hits > prev_itlb_hits_q);
+      if (itlb_hits > prev_itlb_hits_q) cov_itlb_hit_q <= cov_itlb_hit_q + 32'd1;
+      cover (itlb_misses > prev_itlb_misses_q);
+      if (itlb_misses > prev_itlb_misses_q) cov_itlb_miss_q <= cov_itlb_miss_q + 32'd1;
+
+      cover (dtlb_hits > prev_dtlb_hits_q);
+      if (dtlb_hits > prev_dtlb_hits_q) cov_dtlb_hit_q <= cov_dtlb_hit_q + 32'd1;
+      cover (dtlb_misses > prev_dtlb_misses_q);
+      if (dtlb_misses > prev_dtlb_misses_q) cov_dtlb_miss_q <= cov_dtlb_miss_q + 32'd1;
+
+      cover (if_stall && !itlb_stall && !mem_stall && !stall_id && !trap_taken_mem && !redirect_ex);
+      if (if_stall && !itlb_stall && !mem_stall && !stall_id && !trap_taken_mem && !redirect_ex)
+        cov_ic_stall_q <= cov_ic_stall_q + 32'd1;
+      cover (mem_stall && !dtlb_stall);
+      if (mem_stall && !dtlb_stall)
+        cov_dc_stall_q <= cov_dc_stall_q + 32'd1;
+      cover (itlb_stall && !mem_stall && !stall_id && !trap_taken_mem && !redirect_ex);
+      if (itlb_stall && !mem_stall && !stall_id && !trap_taken_mem && !redirect_ex)
+        cov_itlb_stall_q <= cov_itlb_stall_q + 32'd1;
+      cover (dtlb_stall);
+      if (dtlb_stall)
+        cov_dtlb_stall_q <= cov_dtlb_stall_q + 32'd1;
+
+      // Update previous-cycle shadow registers
+      prev_mem_stall_or_trap_q <= mem_stall || trap_taken_mem;
+      prev_retire_valid_q      <= memwb_valid_q;
+      prev_retire_pc4_q        <= memwb_pc4_q;
+      prev_trap_taken_q        <= trap_taken_mem;
+      prev_trap_count_q        <= trap_count_q;
+      prev_redirect_ex_q       <= redirect_ex;
+      prev_redirect_target_q   <= ex_redirect_target;
+      prev_load_use_active_q   <= load_use_active;
+      prev_ifid_valid_q        <= ifid_valid_q;
+      prev_ifid_pc_q           <= ifid_pc_q;
+      prev_icache_hits_q       <= icache_hits;
+      prev_icache_misses_q     <= icache_misses;
+      prev_dcache_hits_q       <= dcache_hits;
+      prev_dcache_misses_q     <= dcache_misses;
+      prev_dcache_wb_q         <= dcache_writebacks;
+      prev_itlb_hits_q         <= itlb_hits;
+      prev_itlb_misses_q       <= itlb_misses;
+      prev_dtlb_hits_q         <= dtlb_hits;
+      prev_dtlb_misses_q       <= dtlb_misses;
+    end
+  end
+`endif
+
 endmodule : core_top
