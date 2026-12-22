@@ -65,7 +65,7 @@ VFLAGS = --binary --timing --trace --assert -Wall \
          --top-module $(TOP_MODULE) \
          --Mdir $(BUILD_DIR)
 
-.PHONY: all build test assemble clean
+.PHONY: all build test assemble clean regress test-tlb
 
 all: test
 
@@ -82,3 +82,22 @@ assemble:
 
 clean:
 	rm -rf $(BUILD_DIR) *.vcd retire_log.txt golden_log.txt
+
+# Phase 3: run every program against the golden model, stop at the first failure
+regress: build
+	@for f in tb/programs/*.s; do \
+	  $(PYTHON) sw/run_test.py $$f --sim $(SIM_BIN) --max-cycles $(MAX_CYCLES) --trap-vector $(TRAP_VECTOR) > $(BUILD_DIR)/regress.log 2>&1 \
+	    || { cat $(BUILD_DIR)/regress.log; echo "FAIL $$f"; exit 1; }; \
+	  echo "PASS $$f"; \
+	done
+
+# Phase 3: TLB unit testbench + non-identity (VPN 1 -> PPN 3) check
+test-tlb: build
+	$(VERILATOR) --binary --timing --assert -Wall --timescale 1ns/1ps \
+	  -Wno-DECLFILENAME -Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM \
+	  --top-module tb_tlb rtl/tlb.sv rtl/page_walker.sv tb/tb_tlb.sv --Mdir $(BUILD_DIR)/tlb_unit
+	$(BUILD_DIR)/tlb_unit/Vtb_tlb
+	$(PYTHON) sw/asm.py tb/programs/phase3_tlb_remap.s -o $(BUILD_DIR)/remap.hex
+	$(SIM_BIN) +PROGRAM=$(BUILD_DIR)/remap.hex +PT_REMAP > $(BUILD_DIR)/remap.log
+	@grep "REMAP" $(BUILD_DIR)/remap.log
+	@grep -q "REMAP PASS" $(BUILD_DIR)/remap.log

@@ -12,6 +12,7 @@ Usage:
 import argparse
 import difflib
 import os
+import re
 import subprocess
 import sys
 
@@ -43,12 +44,22 @@ def main():
     print(f"== Running RTL simulation on {hex_path} ==")
     sim = subprocess.run(
         [sim_bin, f"+PROGRAM={hex_path}", f"+MAX_CYCLES={args.max_cycles}"],
-        check=True, stdout=subprocess.PIPE, text=True,
+        stdout=subprocess.PIPE, text=True,
     )
     print(sim.stdout, end="", flush=True)
+    if sim.returncode != 0:
+        print(f"FAIL: simulator exited with code {sim.returncode} on {hex_path}.")
+        sys.exit(1)
     if "EBREAK retired" not in sim.stdout:
         print(f"FAIL: {hex_path} did not retire EBREAK (hang or MAX_CYCLES too small).")
         sys.exit(1)
+
+    # Every data access must be counted exactly once by both the D-TLB and the D-Cache.
+    if "TLB cfg(en=1" in sim.stdout and "CACHE cfg(en=1" in sim.stdout:
+        n = {k: int(v) for k, v in re.findall(r"\b(dtlb_hits|dtlb_misses|dc_hits|dc_misses)=(\d+)", sim.stdout)}
+        if n["dtlb_hits"] + n["dtlb_misses"] != n["dc_hits"] + n["dc_misses"]:
+            print(f"FAIL: D-TLB and D-Cache access counts differ: {n}")
+            sys.exit(1)
 
     print(f"== Running golden model on {hex_path} ==")
     gm_cmd = [

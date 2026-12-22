@@ -154,29 +154,55 @@
     * **I-Cache miss (`if_stall`):** Holds `PC` and injects bubbles into `IF/ID` while older instructions keep draining.
     * **D-Cache miss (`mem_stall`):** Freezes `IF`, `IF/ID`, `ID/EX`, and `EX/MEM`, suppresses `redirect_ex` and `bp_update_en` until the miss finishes, drains `MEM/WB` into a bubble (preventing double retirement), and captures any active `MEM/WB` → `EX` forwarded operand (`fwd_a_sel == 2'b10` / `fwd_b_sel == 2'b10`) into `ID/EX` before `MEM/WB` drains.
   * **Performance Counters:** Exact `hit_count`, `miss_count`, `writeback_count`, and `icache_stall_cycles_q`/`dcache_stall_cycles_q` gated by `resp_accept` to prevent double-counting across stalls; reported automatically by `tb/tb_core.sv`.
-* **TLB (`rtl/tlb.sv`):** *(To be completed in the TLB part — currently wired as identity-mapping PIPT hooks `itlb_inst` in `if_stage.sv` and `dtlb_inst` in `mem_stage.sv` in front of both caches.)*
+* **TLB & Single-Level Page Table Walker (`rtl/tlb.sv`, `rtl/page_walker.sv`, `rtl/if_stage.sv`, `rtl/mem_stage.sv`, `rtl/core_top.sv`):**
+  * **PIPT Organization & Parameters:** Separate fully-associative **I-TLB** (`itlb_inst` in `if_stage.sv`) and **D-TLB** (`dtlb_inst` in `mem_stage.sv`) placed in front of the I-Cache and D-Cache (`TLB_EN = 1'b1` default / `1'b0` bypass, `TLB_ENTRIES = 8` or `4`, `PAGE_BITS = 12` for 4 KB pages, `TLB_WALK_LATENCY = 2`, `TLB_POLICY = 1` default True-LRU / `0` FIFO).
+  * **Lookup, Replacement & Entry Metadata:** Parallel CAM lookup provides 0-cycle hits (`paddr = {ppn, vaddr[11:0]}`). Replacement logic is `generate`-gated so FIFO uses only a circular pointer (no unused LRU flip-flops), while True-LRU maintains overflow-free age ranks (`rank_q`). Supports duplicate-VPN in-place updates (without advancing the FIFO pointer), stores `{X, W, R}` permission bits (`perm_q` / `hit_perm`), and provides a `flush` port (currently tied to `1'b0` since RV32I has no `SFENCE.VMA`).
+  * **Single-Level Page Walker (`rtl/page_walker.sv`):** 2-state FSM (`PW_IDLE` → `PW_WALK`) backed by a modeled 64-entry single-level page table (`pt_mem`, identity-mapped by default so architectural traces match `sw/golden_model.py`, and separate from `dmem`). Pulses `refill_en` combinationally on the final walk cycle (gated by `!req_abort`) for an exact **`WALK_LATENCY + 1` = 3-cycle** miss penalty. Bounds-checks `vpn < PT_ENTRIES` and `pte[0]`; unmapped or invalid PTEs assert `pte_fault` and fall back to identity mapping to avoid deadlock (page-fault traps are outside the base RV32I scope).
+  * **Exact Telemetry & Stall Separation:** Refill-hit suppression (`miss_pending_q` + `miss_vpn_q`) guarantees a refilled miss is never double-counted as a hit on re-lookup (while switching immediately to a different cached VPN still counts as a hit). `itlb_stall` and `dtlb_stall` are exported to `core_top.sv` so TLB stall cycles are tracked separately from I-Cache and D-Cache stall cycles, and `sw/run_test.py` enforces `dtlb_hits + dtlb_misses == dc_hits + dc_misses` when both are enabled. Data memory capacity was parameterized to `DMEM_BYTES = 65536` (16 pages) to enable real TLB capacity-eviction testing.
 
 ### 3.2 Verification Testbenches, Test Cases & Hit-Rate Measurements
-All 16 tests (Phases 0–2 + 5 new Phase 3 tests) **PASSED (0 mismatches)** against `sw/golden_model.py` across Ideal (`CACHE_EN=0`), Direct-Mapped (`ASSOC=1`), Iso-Capacity 2-Way (`8 sets × 2-way = 256 B`), and Default 2-Way (`16 sets × 2-way = 512 B`) configurations (`BLOCK_SIZE = 16 B`, `MEM_LATENCY = 1`):
+All **24** assembly programs (20 Phase 0–3 cache tests + 4 new TLB tests) **PASSED (0 mismatches)** against `sw/golden_model.py` (`make regress`), and the standalone unit testbench `tb/tb_tlb.sv` + non-identity translation check **PASSED** (`make test-tlb`). The cache comparison table below keeps the original **`BP_EN=0`** cache measurements (with the corresponding I-TLB / D-TLB hit rates measured under `TLB_EN=1, TLB_ENTRIES=8, WALK_LATENCY=2`):
 
-| Test File / Trace | Access Pattern | Config | I-Cache Hit Rate | D-Cache Hit Rate (H/M/WB) | Total Cycles | CPI (vs. Ideal) | TLB Hit Rate | Status |
+| Test File / Trace | Access Pattern | Config (`BP_EN=0`) | I-Cache Hit Rate | D-Cache Hit Rate (H/M/WB) | Total Cycles (no TLB) | CPI (vs. Ideal) | TLB Hit Rate (I / D) | Status |
 | :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| `phase3_spatial.s` | Spatial (16 sequential words, 4 lines) | Ideal (`CACHE_EN=0`) | — | — | 332 | 1.627 (baseline) | *(TLB Part)* | PASS |
-| `phase3_spatial.s` | Spatial | DM (1-way, 16 sets) | 98.02% (247/5) | 91.84% (45/4/0) | 373 | 1.828 (+0.201) | *(TLB Part)* | PASS |
-| `phase3_spatial.s` | Spatial | 2-Way (8 or 16 sets) | 98.02% (247/5) | 91.84% (45/4/0) | 373 | 1.828 (+0.201) | *(TLB Part)* | PASS |
-| `phase3_temporal.s` | Temporal (16× loop on 3 hot words) | Ideal (`CACHE_EN=0`) | — | — | 203 | 1.327 (baseline) | *(TLB Part)* | PASS |
-| `phase3_temporal.s` | Temporal | DM (1-way, 16 sets) | 96.77% (150/5) | 97.65% (83/2/0) | 230 | 1.503 (+0.176) | *(TLB Part)* | PASS |
-| `phase3_temporal.s` | Temporal | 2-Way (8 or 16 sets) | 96.77% (150/5) | 97.65% (83/2/0) | 230 | 1.503 (+0.176) | *(TLB Part)* | PASS |
-| `phase3_conflict.s` | Conflict (`0x000` vs `0x100` in Set 0) | Ideal (`CACHE_EN=0`) | — | — | 143 | 1.362 (baseline) | *(TLB Part)* | PASS |
-| `phase3_conflict.s` | Conflict (DM thrashing) | DM (1-way, 16 sets) | 95.80% (114/5) | **0.00%** (0/52/26) | 521 | **4.962** (+3.600) | *(TLB Part)* | PASS |
-| `phase3_conflict.s` | Conflict (2-way eliminates thrashing) | 2-Way (8 or 16 sets) | 95.80% (114/5) | **96.15%** (50/2/0) | 173 | **1.648** (+0.286) | *(TLB Part)* | PASS |
-| `phase3_subword_wb.s` | Sub-word `SB/SH/LB/LH`, dirty WB & LRU | DM (1-way, 16 sets) | 75.00% (30/10) | 55.00% (11/9/3) | 126 | 3.500 (vs 1.111) | *(TLB Part)* | PASS |
-| `phase3_subword_wb.s` | Sub-word `SB/SH/LB/LH`, dirty WB & LRU | 2-Way (8 or 16 sets) | 75.00% (30/10) | 65.00% (13/7/3) | 119 | 3.306 (vs 1.111) | *(TLB Part)* | PASS |
-| `phase3_stall_hazards.s` | Stall + MEM/WB fwd, load-use, branch, trap | DM & 2-Way | 73.08% (19/7) | 50.00% (4/4/0) | 80 | 4.000 (vs 1.700) | *(TLB Part)* | PASS |
+| `phase3_spatial.s` | Spatial (16 sequential words, 4 lines) | Ideal (`CACHE_EN=0`) | — | — | 332 | 1.627 (baseline) | 99.61% / 97.96% | PASS |
+| `phase3_spatial.s` | Spatial | DM (1-way, 16 sets) | 98.02% (247/5) | 91.84% (45/4/0) | 373 | 1.828 (+0.201) | 99.60% / 97.96% | PASS |
+| `phase3_spatial.s` | Spatial | 2-Way (8 or 16 sets) | 98.02% (247/5) | 91.84% (45/4/0) | 373 | 1.828 (+0.201) | 99.60% / 97.96% | PASS |
+| `phase3_temporal.s` | Temporal (16× loop on 3 hot words) | Ideal (`CACHE_EN=0`) | — | — | 203 | 1.327 (baseline) | 99.42% / 98.82% | PASS |
+| `phase3_temporal.s` | Temporal | DM (1-way, 16 sets) | 96.77% (150/5) | 97.65% (83/2/0) | 230 | 1.503 (+0.176) | 99.35% / 98.82% | PASS |
+| `phase3_temporal.s` | Temporal | 2-Way (8 or 16 sets) | 96.77% (150/5) | 97.65% (83/2/0) | 230 | 1.503 (+0.176) | 99.35% / 98.82% | PASS |
+| `phase3_conflict.s` | Conflict (`0x000` vs `0x100` in Set 0) | Ideal (`CACHE_EN=0`) | — | — | 143 | 1.362 (baseline) | 99.17% / 98.08% | PASS |
+| `phase3_conflict.s` | Conflict (DM thrashing) | DM (1-way, 16 sets) | 95.80% (114/5) | **0.00%** (0/52/26) | 521 | **4.962** (+3.600) | 99.16% / 98.08% | PASS |
+| `phase3_conflict.s` | Conflict (2-way eliminates thrashing) | 2-Way (8 or 16 sets) | 95.80% (114/5) | **96.15%** (50/2/0) | 173 | **1.648** (+0.286) | 99.16% / 98.08% | PASS |
+| `phase3_subword_wb.s` | Sub-word `SB/SH/LB/LH`, dirty WB & LRU | DM (1-way, 16 sets) | 75.00% (30/10) | 55.00% (11/9/3) | 126 | 3.500 (vs 1.111) | 97.50% / 95.00% | PASS |
+| `phase3_subword_wb.s` | Sub-word `SB/SH/LB/LH`, dirty WB & LRU | 2-Way (8 or 16 sets) | 75.00% (30/10) | 65.00% (13/7/3) | 119 | 3.306 (vs 1.111) | 97.50% / 95.00% | PASS |
+| `phase3_stall_hazards.s` | Stall + MEM/WB fwd, load-use, branch, trap | DM & 2-Way | 73.08% (19/7) | 50.00% (4/4/0) | 80 | 4.000 (vs 1.700) | 96.15% / 87.50% | PASS |
 
-* Key Takeaway: On the conflict-miss trace (`phase3_conflict.s`), upgrading from Direct-Mapped (`ASSOC=1`) to 2-Way Set-Associative (`ASSOC=2`, even at identical 256 B capacity with `DCACHE_SETS=8`) raises D-Cache hit rate from **0.00% → 96.15%**, eliminates all 26 dirty eviction write-backs, and reduces CPI from **4.962 → 1.648** (a **3.01× speedup**).
+**TLB Impact & Replacement Policy Comparison (`BP_EN=1`, 2-Way I/D-Cache, `WALK_LATENCY=2` = 3 Stall Cycles/Miss):**
+
+| Test File / Config | Cycles / CPI (`TLB_EN=0`) | Cycles / CPI (`TLB_EN=1`) | I-TLB Hit Rate (H/M, stalls) | D-TLB Hit Rate (H/M, stalls) | Status |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `phase3_spatial.s` (8-entry) | 295 / 1.446 | 301 / 1.475 (+6c) | 99.53% (212/1, 3c) | 97.96% (48/1, 3c) | PASS |
+| `phase3_temporal.s` (8-entry) | 204 / 1.333 | 210 / 1.373 (+6c) | 99.36% (155/1, 3c) | 98.82% (84/1, 3c) | PASS |
+| `phase3_conflict.s` (8-entry) | 155 / 1.476 | 161 / 1.533 (+6c) | 99.09% (109/1, 3c) | 98.08% (51/1, 3c) | PASS |
+| `phase3_subword_wb.s` (8-entry) | 119 / 3.306 | 125 / 3.472 (+6c) | 97.50% (39/1, 3c) | 95.00% (19/1, 3c) | PASS |
+| `phase3_stall_hazards.s` (8-entry) | 80 / 4.000 | 86 / 4.300 (+6c) | 96.15% (25/1, 3c) | 87.50% (7/1, 3c) | PASS |
+| `phase3_tlb_locality.s` (8-entry) | 209 / 1.526 | 215 / 1.569 (+6c) | 99.31% (143/1, 3c) | 97.06% (33/1, 3c) | PASS |
+| `phase3_tlb_cache_combined.s` (8-entry) | 31 / 3.875 | 37 / 4.625 (+6c) | 92.31% (12/1, 4c*) | 50.00% (1/1, 3c) | PASS |
+| `phase3_tlb_multipage.s` (8-entry) | 302 / 1.819 | 320 / 1.928 (+18c) | 99.42% (171/1, 3c) | **92.86%** (65/5, 15c) | PASS |
+| `phase3_tlb_multipage.s` (4-entry FIFO) | 302 / 1.819 | 428 / 2.578 (+126c) | 99.42% (171/1, 3c) | **34.29%** (24/46, 138c) | PASS |
+| `phase3_tlb_multipage.s` (4-entry True-LRU) | 302 / 1.819 | **407 / 2.452** (+105c) | 99.42% (171/1, 3c) | **45.71%** (32/38, 114c) | PASS |
+| `phase3_tlb_remap.s` (`+PT_REMAP`, VPN 1 → PPN 3) | `REMAP FAIL` (`0x1000=5a`) | **`REMAP PASS`** (`0x3000=5a`) | 90.91% (10/1, 3c) | 50.00% (2/2, 6c) | PASS |
+
+*\*In `phase3_tlb_cache_combined.s`, `itlb_stalls = 4` reflects 3 stall cycles for page 0 plus 1 aborted walk cycle for `0x1000` squashed by the taken `beq` at `0xFFC`, with `itlb_misses = 1` confirming aborted walks are never counted as misses.*
+
+* **Standalone Unit Verification (`tb/tb_tlb.sv`):** Passed all 9 check groups covering 3-cycle cold miss latency, zero double-counting, immediate switch to a cached VPN after refill, duplicate-VPN in-place refill, exact FIFO eviction across two consecutive evictions (proving pointer advancement), exact True-LRU eviction, `req_abort` on the final walk cycle, `pte_fault` fallback for invalid (`V=0`) and out-of-range VPNs, and `flush`.
+* Key Takeaway (Cache): On `phase3_conflict.s`, upgrading from Direct-Mapped (`ASSOC=1`) to 2-Way Set-Associative (`ASSOC=2`, even at identical 256 B capacity with `DCACHE_SETS=8`) raises D-Cache hit rate from **0.00% → 96.15%**, eliminates all 26 dirty eviction write-backs, and reduces CPI from **4.962 → 1.648** (a **3.01× speedup**).
+* Key Takeaway (TLB): On the 5-page working set (`phase3_tlb_multipage.s`) with a 4-entry TLB, **True-LRU** preserves hot page 0 and improves D-TLB hit rate from **34.29% → 45.71%** (cutting stall cycles from `138 → 114` and CPI from `2.578 → 2.452`). Increasing capacity to 8 entries eliminates all capacity evictions (**92.86%**, only 5 cold misses).
 ![Phase 3 D-Cache Miss, Write-Back, Refill & Hit Waveform](Phase_3_Cache_waveform.png)
-*Waveform (`tb/programs/phase3_subword_wb.s`, rendered directly from Verilator 5.054 `dump.vcd`, 2-Way LRU, 16 sets, 16 B block, `MEM_LATENCY=1`) showing a D-Cache miss stall (`resp_ready=0`, `mem_stall=1`) on `0x200` stepping through 4 `S_WRITEBACK` beats (`0x100..0x10c`, `wb_count: 0→1`), 4 `S_REFILL` beats (`0x200..0x20c`), and `S_RESPOND` (`resp_ready=1`, `miss_count: 2→3`), followed immediately by a D-Cache hit on `0x200` (`hit_count: 10→11`). (TLB hit/miss waveform to be added in the TLB part.)*
+*Waveform (`tb/programs/phase3_subword_wb.s`, rendered directly from Verilator 5.054 `dump.vcd`, 2-Way LRU, 16 sets, 16 B block, `MEM_LATENCY=1`) showing a D-Cache miss stall (`resp_ready=0`, `mem_stall=1`) on `0x200` stepping through 4 `S_WRITEBACK` beats (`0x100..0x10c`, `wb_count: 0→1`), 4 `S_REFILL` beats (`0x200..0x20c`), and `S_RESPOND` (`resp_ready=1`, `miss_count: 2→3`), followed immediately by a D-Cache hit on `0x200` (`hit_count: 10→11`).*
+![Phase 3 D-TLB Miss, Page Walk & D-Cache Handoff Waveform](Phase_3_TLB_waveform.png)
+*Waveform (`tb/programs/phase3_spatial.s`, rendered directly from Verilator 5.020 `dump.vcd`, 8-entry True-LRU, `WALK_LATENCY=2`, 2-Way D-Cache 16 B) showing the cold D-TLB miss on `0x0` stalling exactly 3 cycles (`145–175 ns`: `PW_IDLE` miss detect → `PW_WALK` `lat_cnt=0` → `PW_WALK` `lat_cnt=1` with `dtlb_refill_en=1`), transitioning cleanly to a 0-cycle `dtlb_hit=1` (`miss_count_q: 0→1`, `hit_count_q` staying `0` with zero double-counting) and handing off to the D-Cache (`IDLE → REFILL → RESPOND`, `mem_ready=1` at `225–235 ns`).*
 
 ### 3.3 Explicit AI Usage (Phase 3)
 * **Cache Part:**
@@ -184,7 +210,11 @@ All 16 tests (Phases 0–2 + 5 new Phase 3 tests) **PASSED (0 mismatches)** agai
   * **Prompts / Questions Asked:** Implementing a configurable direct-mapped / 2-way set-associative cache (`rtl/cache.sv`), integrating I-Cache and D-Cache with pipeline stalling and TLB hooks (`if_stage.sv`, `mem_stage.sv`, `core_top.sv`), adding cache telemetry (`tb/tb_core.sv`, `Makefile`), and generating locality and corner-case traces (`tb/programs/phase3_*.s`).
   * **AI Output Summary:** Built `rtl/cache.sv` (Write-Back + Write-Allocate, true LRU, sub-word merging, atomic refill buffer, performance counters), integrated I-Cache/D-Cache + TLB stubs into `if_stage.sv`, `mem_stage.sv`, and `core_top.sv` (including `MEM/WB` draining and `ID/EX` forwarding capture on D-cache stalls), updated `tb/tb_core.sv` and `Makefile`, and created 5 directed Phase 3 assembly tests.
   * **Verification & Corrections:** Compiled and simulated all 16 tests (Phases 0–3) across Ideal, Direct-Mapped, iso-capacity 2-Way (256 B), default 2-Way (512 B), and multi-cycle latency (`MEM_LATENCY=2`) configurations against `sw/golden_model.py` (100% PASS, 0 mismatches). Refined `miss_count_q` to count committed refills rather than aborted speculative I-Cache fetches so I-Cache hit rates reflect actual line fills, and fixed nested `generate` and loop-index bit-select syntax for clean compilation.
-* **TLB Part:** *(To be completed in the TLB part.)*
+* **TLB Part:**
+  * **Tool(s) Used:** Antigravity (Gemini) and Claude (specification review, mutation testing, cross-review patch, and waveform comparison).
+  * **Prompts / Questions Asked:** Reviewing and refining a Phase 3 TLB/PTW specification, diagnosing Verilator 5.020 build warnings (`WIDTHTRUNC`), implementing a fully-associative TLB + single-level page walker, writing directed and unit tests, running mutation/fuzz verification, and rendering a dark-theme waveform from `dump.vcd`.
+  * **AI Output Summary:** Implemented `rtl/tlb.sv` (FIFO/True-LRU, duplicate-VPN-safe refill, permission/flush hooks, `miss_pending_q` + `miss_vpn_q` suppression) and `rtl/page_walker.sv` (2-state FSM, bounds-checked `pt_mem`, `pte_fault` identity fallback), integrated them with `if_stage.sv`, `mem_stage.sv`, `core_top.sv`, `tb/tb_core.sv`, and `Makefile` (including `DMEM_BYTES = 65536`), and added `tb/tb_tlb.sv` plus 4 TLB assembly tests (`phase3_tlb_locality.s`, `phase3_tlb_multipage.s`, `phase3_tlb_cache_combined.s`, `phase3_tlb_remap.s` — whose test patterns were adapted from the earlier reviewed patch/draft). A follow-up review patch fixed a pre-existing `OverflowError` in `sw/golden_model.py` (`sb`/`sh` truncation), added simulator failure output and the `dtlb_hits + dtlb_misses == dc_hits + dc_misses` invariant in `sw/run_test.py`, strengthened FIFO eviction checking in `tb/tb_tlb.sv`, and added `make regress` / `make test-tlb`.
+  * **Verification & Corrections:** Caught and fixed the `WIDTHTRUNC` issue on Verilator 5.020 via `1'b` parameter overrides in `Makefile` and `1'b1` defaults, fixed the hardcoded `.BYTES(16384)` override inside `mem_stage.sv`, fixed an active-region race and `BLKSEQ` warning in `tb/tb_tlb.sv`, added explicit `x7` initialization in `phase3_tlb_multipage.s`, and fixed a hit-suppression edge case when switching immediately to a cached VPN after refill. Verified **24/24 PASS** (`make regress`) across both `TLB_EN=1` and `TLB_EN=0`, **9/9 unit check groups PASS** (`tb_tlb.sv`), **`REMAP PASS`** (`make test-tlb`), and inspected `docs/Phase_3_TLB_waveform.png` rendered directly from Verilator 5.020 `dump.vcd`.
 
 ---
 

@@ -210,6 +210,15 @@ module tb_tlb;
     check(!f_hit, "FIFO should have evicted VPN 1 (oldest inserted)");
     f_lookup = 1'b0;
 
+    // 4b. The FIFO pointer must advance: VPN 9 evicts VPN 2, the newest (VPN 5) stays
+    fifo_access(32'h0000_9000, st);
+    @(negedge clk);
+    f_vaddr = 32'h0000_5000; f_lookup = 1'b1; f_accept = 1'b0; #1;
+    check(f_hit, "FIFO must keep VPN 5 (newest) on the next eviction");
+    f_vaddr = 32'h0000_2000; #1;
+    check(!f_hit, "FIFO should evict VPN 2 second");
+    f_lookup = 1'b0;
+
     // 5. req_abort on final walk cycle cancels refill & does NOT increment miss_count
     begin
       logic [31:0] m_before;
@@ -258,7 +267,7 @@ module tb_tlb;
     @(negedge clk); f_flush = 1'b1;
     @(posedge clk);
     @(negedge clk); f_flush = 1'b0;
-    f_vaddr = 32'h0000_2000; f_lookup = 1'b1; #1;
+    f_vaddr = 32'h0000_9000; f_lookup = 1'b1; #1; // resident before the flush
     check(!f_hit, "Flush must invalidate previously cached entries");
     f_lookup = 1'b0;
 

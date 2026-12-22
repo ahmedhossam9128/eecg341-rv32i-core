@@ -83,7 +83,7 @@ class RV32ICore:
         nbytes = {0: 1, 1: 2, 2: 4}[size]
         if addr % nbytes != 0:
             raise Trap(f"store address misaligned (0x{addr:08x})", self.pc)
-        self.mem[addr:addr + nbytes] = to_u32(value).to_bytes(nbytes, "little")
+        self.mem[addr:addr + nbytes] = (value & ((1 << (8 * nbytes)) - 1)).to_bytes(nbytes, "little")
 
     def log_reg_write(self, pc, rd, value):
         if rd != 0:
