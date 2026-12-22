@@ -251,7 +251,7 @@ All assertions use Verilator 5-compatible immediate clocked `assert (...) else $
 
 | ID | Pipeline Invariant | Checks | Property Verified |
 | :--- | :--- | :---: | :--- |
-| **A1** | No double-retirement (`A1a`, `A1b`) | 2 | `MEM/WB` is forced invalid after `mem_stall` or `trap_taken_mem`; no instruction PC retires on two consecutive cycles.* |
+| **A1** | No double-retirement (`A1a`, `A1b`) | 2 | `MEM/WB` is forced invalid after `mem_stall` or `trap_taken_mem`; retiring instructions carry a strictly monotonic simulation-only UID (`memwb_uid_q > prev_retire_uid_q`), catching double/out-of-order retirement while allowing zero-penalty 1-instruction loops. |
 | **A2** | Legal forwarding & priority (`A2a`–`A2c`) | 7 | Neither `fwd_a_sel` nor `fwd_b_sel` forwards from invalid, trapping, or `x0` slots; `2'b11` never occurs; `EX/MEM` (`2'b01`) strictly overrides `MEM/WB` (`2'b10`). |
 | **A3** | Bounded precise exception redirect (`A3a`–`A3c`) | 3 | On `trap_taken_mem`: next-cycle `PC == TRAP_VECTOR`, all 4 pipeline stages (`IF/ID`, `ID/EX`, `EX/MEM`, `MEM/WB`) are flushed, `trap_count_q` increments by 1, younger `redirect_ex`/`bp_update_en`/`mem_stall` are suppressed, and `mcause` is a valid RV32I code (`0, 2, 4, 6, 11`). |
 | **A4** | `x0` hardwired to zero | 2 | Reading `rs1 == x0` or `rs2 == x0` in ID always returns `32'd0`. |
@@ -260,8 +260,7 @@ All assertions use Verilator 5-compatible immediate clocked `assert (...) else $
 | **A7** | Load-use stall correctness (`A7a`, `A7b`) | 2 | `stall_if`, `stall_id`, and `bubble_ex` move in lockstep only on valid, non-faulting loads with `rd != x0` matching `rs1`/`rs2`; holds `IF/ID` and injects a bubble into `ID/EX`. |
 | **A8** | Memory hierarchy invariants (`A8a`–`A8d`) | 4 | `itlb_stall ⇒ if_stall`; `dtlb_stall ⇒ mem_stall`; per-cycle D-TLB/D-Cache access skew stays within `[-1, +1]`; end-of-program exact equality `dtlb_hits + dtlb_misses == dcache_hits + dcache_misses`. |
 
-* **Regression Result:** **24/24 programs PASS** against `sw/golden_model.py` (`--trap-vector 0x100`), **2,812 checked clock cycles**, **0 assertion failures** — verified identically in both **Verilator 5.054** (`make regress`, `make test-tlb`: 9/9 unit checks + `REMAP PASS`, `make coverage`) and ModelSim - Intel FPGA Edition 10.5b (`0 Errors, 0 Warnings` on `core_top.sv` and `tb_core.sv`).
-* *Caveat on `A1b`:* Comparing consecutive retiring PCs is valid for multi-instruction loops, but would false-trigger on a single-instruction taken loop with a zero-penalty BTB hit (`PC` legitimately retiring on consecutive cycles); a strictly monotonic pipelined instruction UID (`memwb_uid_q > prev_retire_uid_q`) is the formally sound generalization.
+* **Regression Result:** **24/24 programs PASS** against `sw/golden_model.py` (`--trap-vector 0x100`), **2,812 checked clock cycles**, **0 assertion failures** — verified identically in both **Verilator 5.054** (`make regress`, `make test-tlb`: 9/9 unit checks + `REMAP PASS`, `make coverage`) and ModelSim - Intel FPGA Edition 10.5b (`0 Errors, 0 Warnings` on `core_top.sv` and `tb_core.sv`). *(Note: `A1b` was subsequently upgraded from consecutive-PC comparison to a monotonic simulation-only instruction UID pipeline and re-verified `24/24 PASS` + 1-instruction self-loop test on Verilator `5.020`.)*
 
 ### 4.2 Functional Coverage Results
 Every coverpoint is instrumented with both a native Verilator `cover (...)` statement (collected via `make coverage` / `--coverage`) and an exact counter printed by `tb/tb_core.sv` (`COV_HAZ`, `COV_CTRL`, `COV_EXC`, `COV_MEM`) and aggregated by `sw/run_coverage.py`. Across all 24 tests in `tb/programs/*.s` (`BP_EN=1, CACHE_EN=1, TLB_EN=1`):

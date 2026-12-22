@@ -579,8 +579,8 @@ module core_top import rv32i_pkg::*; #(
   // Bonus: Verilator-Compatible Assertions & Functional Coverage
   // ------------------------------------------------------------
   // Invariants checked every clock edge after reset:
-  //   A1: No double-retirement (bubble after mem_stall/trap; no
-  //       back-to-back identical retiring PC)
+  //   A1: No double-retirement (bubble after mem_stall/trap; strictly
+  //       monotonic per-instruction UID at retirement, safe for 0-cycle loops)
   //   A2: Legal forwarding only (no forwarding from invalid,
   //       trapping, or x0 slots; EX/MEM beats MEM/WB)
   //   A3: Bounded 1-cycle precise exception redirect, full flush,
@@ -599,10 +599,10 @@ module core_top import rv32i_pkg::*; #(
   // printed by tb/tb_core.sv.
   // ============================================================
 
-  // Previous-cycle shadow registers for temporal invariants & deltas
+  // Previous-cycle shadow registers & simulation-only instruction UID pipeline
   logic        prev_mem_stall_or_trap_q;
-  logic        prev_retire_valid_q;
-  logic [31:0] prev_retire_pc4_q;
+  logic [31:0] next_uid_q, ifid_uid_q, idex_uid_q, exmem_uid_q, memwb_uid_q;
+  logic [31:0] prev_retire_uid_q;
   logic        prev_trap_taken_q;
   logic [31:0] prev_trap_count_q;
   logic        prev_redirect_ex_q;
@@ -672,8 +672,12 @@ module core_top import rv32i_pkg::*; #(
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       prev_mem_stall_or_trap_q <= 1'b0;
-      prev_retire_valid_q      <= 1'b0;
-      prev_retire_pc4_q        <= 32'd0;
+      next_uid_q               <= 32'd1;
+      ifid_uid_q               <= 32'd0;
+      idex_uid_q               <= 32'd0;
+      exmem_uid_q              <= 32'd0;
+      memwb_uid_q              <= 32'd0;
+      prev_retire_uid_q        <= 32'd0;
       prev_trap_taken_q        <= 1'b0;
       prev_trap_count_q        <= 32'd0;
       prev_redirect_ex_q       <= 1'b0;
@@ -747,11 +751,12 @@ module core_top import rv32i_pkg::*; #(
           else $fatal(1, "ASSERT FAIL [A1a]: MEM/WB valid after mem_stall/trap (double-retirement risk)");
       end
 
-      // A1b: No instruction retires on two consecutive cycles
-      if (memwb_valid_q && prev_retire_valid_q) begin
-        assert (memwb_pc4_q != prev_retire_pc4_q)
-          else $fatal(1, "ASSERT FAIL [A1b]: Double retirement detected at PC=0x%08h",
-                      memwb_pc4_q - 32'd4);
+      // A1b: Strictly monotonic retiring instruction UID (prevents double- and
+      //      out-of-order retirement while allowing 1-instruction BTB self-loops)
+      if (memwb_valid_q) begin
+        assert ((memwb_uid_q != 32'd0) && (memwb_uid_q > prev_retire_uid_q))
+          else $fatal(1, "ASSERT FAIL [A1b]: Double/out-of-order retirement (uid=%0d prev=%0d PC=0x%08h)",
+                      memwb_uid_q, prev_retire_uid_q, memwb_pc4_q - 32'd4);
       end
 
       // A2a/b: Never forward from invalid, trapping, or x0 slots
@@ -1021,10 +1026,41 @@ module core_top import rv32i_pkg::*; #(
       if (dtlb_stall)
         cov_dtlb_stall_q <= cov_dtlb_stall_q + 32'd1;
 
+      // Advance simulation-only UID shadow pipeline in lockstep with core_top
+      if (trap_taken_mem || redirect_ex)
+        ifid_uid_q <= 32'd0;
+      else if (mem_stall || stall_id)
+        ifid_uid_q <= ifid_uid_q;
+      else if (if_stall)
+        ifid_uid_q <= 32'd0;
+      else begin
+        ifid_uid_q <= next_uid_q;
+        next_uid_q <= next_uid_q + 32'd1;
+      end
+
+      if (trap_taken_mem)
+        idex_uid_q <= 32'd0;
+      else if (mem_stall)
+        idex_uid_q <= idex_uid_q;
+      else if (redirect_ex || bubble_ex)
+        idex_uid_q <= 32'd0;
+      else
+        idex_uid_q <= ifid_uid_q;
+
+      if (trap_taken_mem)
+        exmem_uid_q <= 32'd0;
+      else if (!mem_stall)
+        exmem_uid_q <= idex_uid_q;
+
+      if (trap_taken_mem || mem_stall)
+        memwb_uid_q <= 32'd0;
+      else
+        memwb_uid_q <= exmem_uid_q;
+
       // Update previous-cycle shadow registers
       prev_mem_stall_or_trap_q <= mem_stall || trap_taken_mem;
-      prev_retire_valid_q      <= memwb_valid_q;
-      prev_retire_pc4_q        <= memwb_pc4_q;
+      if (memwb_valid_q)
+        prev_retire_uid_q <= memwb_uid_q;
       prev_trap_taken_q        <= trap_taken_mem;
       prev_trap_count_q        <= trap_count_q;
       prev_redirect_ex_q       <= redirect_ex;
