@@ -6,7 +6,7 @@
 
 * **Course:** [EECG341] Advanced Processor Architecture (Cairo University — Faculty of Engineering - EECE Department)
 * **Project:** 5-Stage Pipelined RV32I Processor 
-* **Group Name:** `[Insert Group Name]`
+* **Group Name:** `Spec2Signoff`
 * **Demo Video Link:** `[Insert Google Drive / Unlisted YouTube Link — Ensure View Access Is Enabled]`
 
 ### Group Members & Contributions
