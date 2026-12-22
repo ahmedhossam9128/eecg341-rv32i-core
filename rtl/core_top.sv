@@ -23,15 +23,20 @@
 module core_top import rv32i_pkg::*; #(
     parameter logic [31:0] TRAP_VECTOR       = 32'h0000_0100,
     parameter int          BP_ENTRIES        = 64,
-    parameter bit          BP_EN             = 1,
-    parameter bit          CACHE_EN          = 1,
+    parameter bit          BP_EN             = 1'b1,
+    parameter bit          CACHE_EN          = 1'b1,
     parameter int          ICACHE_SETS       = 16,
     parameter int          ICACHE_BLOCK_SIZE = 16,
     parameter int          ICACHE_ASSOC      = 2,
     parameter int          DCACHE_SETS       = 16,
     parameter int          DCACHE_BLOCK_SIZE = 16,
     parameter int          DCACHE_ASSOC      = 2,
-    parameter int          MEM_LATENCY       = 1
+    parameter int          MEM_LATENCY       = 1,
+    parameter bit          TLB_EN            = 1'b1,
+    parameter int          TLB_ENTRIES       = 8,
+    parameter int          TLB_WALK_LATENCY  = 2,
+    parameter int          TLB_POLICY        = 1,
+    parameter int          DMEM_BYTES        = 65536
 ) (
     input logic clk,
     input logic rst_n
@@ -49,10 +54,13 @@ module core_top import rv32i_pkg::*; #(
   logic [31:0] ex_branch_target;
   logic        ex_branch_mispred;
 
-  // Phase 3 cache telemetry (read by tb_core & waveforms)
+  // Phase 3 cache & TLB telemetry (read by tb_core & waveforms)
   logic [31:0] icache_hits, icache_misses;
   logic [31:0] dcache_hits, dcache_misses, dcache_writebacks;
   logic [31:0] icache_stall_cycles_q, dcache_stall_cycles_q;
+  logic        itlb_stall, dtlb_stall;
+  logic [31:0] itlb_hits, itlb_misses, dtlb_hits, dtlb_misses;
+  logic [31:0] itlb_stall_cycles_q, dtlb_stall_cycles_q;
 
   assign if_stall  = !if_ready;
   assign mem_stall = !mem_ready;
@@ -92,7 +100,11 @@ module core_top import rv32i_pkg::*; #(
       .ICACHE_BLOCK_SIZE(ICACHE_BLOCK_SIZE),
       .ICACHE_ASSOC     (ICACHE_ASSOC),
       .MEM_LATENCY      (MEM_LATENCY),
-      .CACHE_EN         (CACHE_EN)
+      .CACHE_EN         (CACHE_EN),
+      .TLB_ENTRIES      (TLB_ENTRIES),
+      .TLB_EN           (TLB_EN),
+      .TLB_WALK_LATENCY (TLB_WALK_LATENCY),
+      .TLB_POLICY       (TLB_POLICY)
   ) if_stage_inst (
       .clk               (clk),
       .rst_n             (rst_n),
@@ -107,7 +119,10 @@ module core_top import rv32i_pkg::*; #(
       .instr_out         (if_instr),
       .if_ready          (if_ready),
       .icache_hits       (icache_hits),
-      .icache_misses     (icache_misses)
+      .icache_misses     (icache_misses),
+      .itlb_stall        (itlb_stall),
+      .itlb_hits         (itlb_hits),
+      .itlb_misses       (itlb_misses)
   );
 
   // ============== IF/ID register ==============
@@ -431,6 +446,8 @@ module core_top import rv32i_pkg::*; #(
       trap_count_q           <= 32'd0;
       icache_stall_cycles_q  <= 32'd0;
       dcache_stall_cycles_q  <= 32'd0;
+      itlb_stall_cycles_q    <= 32'd0;
+      dtlb_stall_cycles_q    <= 32'd0;
     end else begin
       if (trap_taken_mem) begin
         mepc_q       <= trap_pc_mem;
@@ -443,8 +460,12 @@ module core_top import rv32i_pkg::*; #(
         if (ex_branch_mispred)
           branch_mispred_count_q <= branch_mispred_count_q + 32'd1;
       end
-      if (mem_stall)
+      if (dtlb_stall)
+        dtlb_stall_cycles_q <= dtlb_stall_cycles_q + 32'd1;
+      else if (mem_stall)
         dcache_stall_cycles_q <= dcache_stall_cycles_q + 32'd1;
+      else if (itlb_stall && !stall_id && !trap_taken_mem && !redirect_ex)
+        itlb_stall_cycles_q <= itlb_stall_cycles_q + 32'd1;
       else if (if_stall && !stall_id && !trap_taken_mem && !redirect_ex)
         icache_stall_cycles_q <= icache_stall_cycles_q + 32'd1;
     end
@@ -458,7 +479,12 @@ module core_top import rv32i_pkg::*; #(
       .DCACHE_BLOCK_SIZE(DCACHE_BLOCK_SIZE),
       .DCACHE_ASSOC     (DCACHE_ASSOC),
       .MEM_LATENCY      (MEM_LATENCY),
-      .CACHE_EN         (CACHE_EN)
+      .CACHE_EN         (CACHE_EN),
+      .TLB_ENTRIES      (TLB_ENTRIES),
+      .TLB_EN           (TLB_EN),
+      .TLB_WALK_LATENCY (TLB_WALK_LATENCY),
+      .TLB_POLICY       (TLB_POLICY),
+      .DMEM_BYTES       (DMEM_BYTES)
   ) mem_stage_inst (
       .clk              (clk),
       .rst_n            (rst_n),
@@ -470,7 +496,10 @@ module core_top import rv32i_pkg::*; #(
       .mem_ready        (mem_ready),
       .dcache_hits      (dcache_hits),
       .dcache_misses    (dcache_misses),
-      .dcache_writebacks(dcache_writebacks)
+      .dcache_writebacks(dcache_writebacks),
+      .dtlb_stall       (dtlb_stall),
+      .dtlb_hits        (dtlb_hits),
+      .dtlb_misses      (dtlb_misses)
   );
 
   // ============== MEM/WB register ==============

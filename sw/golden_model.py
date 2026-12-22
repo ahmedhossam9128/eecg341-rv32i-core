@@ -47,7 +47,7 @@ class Trap(Exception):
 class RV32ICore:
     def __init__(self, program_words, trap_vector=None):
         self.imem = program_words
-        self.mem = bytearray(16384)
+        self.mem = bytearray(65536)
         self.regs = [0] * 32
         self.pc = 0
         self.trap_vector = trap_vector
@@ -83,7 +83,7 @@ class RV32ICore:
         nbytes = {0: 1, 1: 2, 2: 4}[size]
         if addr % nbytes != 0:
             raise Trap(f"store address misaligned (0x{addr:08x})", self.pc)
-        self.mem[addr:addr + nbytes] = to_u32(value).to_bytes(nbytes, "little")
+        self.mem[addr:addr + nbytes] = (value & ((1 << (8 * nbytes)) - 1)).to_bytes(nbytes, "little")
 
     def log_reg_write(self, pc, rd, value):
         if rd != 0:

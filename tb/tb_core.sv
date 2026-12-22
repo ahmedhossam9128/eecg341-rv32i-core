@@ -14,15 +14,20 @@
 module tb_core #(
     parameter logic [31:0] TRAP_VECTOR       = 32'h0000_0100,
     parameter int          BP_ENTRIES        = 64,
-    parameter bit          BP_EN             = 1,
-    parameter bit          CACHE_EN          = 1,
+    parameter bit          BP_EN             = 1'b1,
+    parameter bit          CACHE_EN          = 1'b1,
     parameter int          ICACHE_SETS       = 16,
     parameter int          ICACHE_BLOCK_SIZE = 16,
     parameter int          ICACHE_ASSOC      = 2,
     parameter int          DCACHE_SETS       = 16,
     parameter int          DCACHE_BLOCK_SIZE = 16,
     parameter int          DCACHE_ASSOC      = 2,
-    parameter int          MEM_LATENCY       = 1
+    parameter int          MEM_LATENCY       = 1,
+    parameter bit          TLB_EN            = 1'b1,
+    parameter int          TLB_ENTRIES       = 8,
+    parameter int          TLB_WALK_LATENCY  = 2,
+    parameter int          TLB_POLICY        = 1,
+    parameter int          DMEM_BYTES        = 65536
 );
 
   logic clk   = 1'b0;
@@ -39,7 +44,12 @@ module tb_core #(
       .DCACHE_SETS      (DCACHE_SETS),
       .DCACHE_BLOCK_SIZE(DCACHE_BLOCK_SIZE),
       .DCACHE_ASSOC     (DCACHE_ASSOC),
-      .MEM_LATENCY      (MEM_LATENCY)
+      .MEM_LATENCY      (MEM_LATENCY),
+      .TLB_EN           (TLB_EN),
+      .TLB_ENTRIES      (TLB_ENTRIES),
+      .TLB_WALK_LATENCY (TLB_WALK_LATENCY),
+      .TLB_POLICY       (TLB_POLICY),
+      .DMEM_BYTES       (DMEM_BYTES)
   ) dut (
       .clk  (clk),
       .rst_n(rst_n)
@@ -73,6 +83,10 @@ module tb_core #(
     repeat (2) @(posedge clk);
     rst_n = 1'b1;
 
+    // Optional D-side non-identity PTE override for phase3_tlb_remap.s
+    if ($test$plusargs("PT_REMAP"))
+      dut.mem_stage_inst.dpw_inst.pt_mem[1] = {20'd3, 8'd0, 4'b1111};
+
     while (cycle_count < max_cycles) begin
       @(posedge clk);
       cycle_count++;
@@ -86,9 +100,11 @@ module tb_core #(
   logic [31:0] retire_pc;
   assign retire_pc = dut.memwb_pc4_q - 32'd4;
 
-  logic [31:0] ic_accesses, dc_accesses;
-  assign ic_accesses = dut.icache_hits + dut.icache_misses;
-  assign dc_accesses = dut.dcache_hits + dut.dcache_misses;
+  logic [31:0] ic_accesses, dc_accesses, itlb_accesses, dtlb_accesses;
+  assign ic_accesses   = dut.icache_hits + dut.icache_misses;
+  assign dc_accesses   = dut.dcache_hits + dut.dcache_misses;
+  assign itlb_accesses = dut.itlb_hits   + dut.itlb_misses;
+  assign dtlb_accesses = dut.dtlb_hits   + dut.dtlb_misses;
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
@@ -116,6 +132,20 @@ module tb_core #(
                  dut.dcache_hits, dut.dcache_misses, dut.dcache_writebacks,
                  (dc_accesses > 0) ? (100.0 * real'(dut.dcache_hits) / real'(dc_accesses)) : 0.0,
                  dut.dcache_stall_cycles_q);
+        $display("tb_core: TLB cfg(en=%0d entries=%0d lat=%0d pol=%0d) itlb_hits=%0d itlb_misses=%0d itlb_hit_rate=%0.2f%% itlb_stalls=%0d dtlb_hits=%0d dtlb_misses=%0d dtlb_hit_rate=%0.2f%% dtlb_stalls=%0d",
+                 TLB_EN, TLB_ENTRIES, TLB_WALK_LATENCY, TLB_POLICY,
+                 dut.itlb_hits, dut.itlb_misses,
+                 (itlb_accesses > 0) ? (100.0 * real'(dut.itlb_hits) / real'(itlb_accesses)) : 0.0,
+                 dut.itlb_stall_cycles_q,
+                 dut.dtlb_hits, dut.dtlb_misses,
+                 (dtlb_accesses > 0) ? (100.0 * real'(dut.dtlb_hits) / real'(dtlb_accesses)) : 0.0,
+                 dut.dtlb_stall_cycles_q);
+        if ($test$plusargs("PT_REMAP"))
+          $display("tb_core: REMAP %s dmem[0x3000]=%02h dmem[0x1000]=%02h",
+                   (dut.mem_stage_inst.dmem_inst.mem[16'h3000] == 8'h5A &&
+                    dut.mem_stage_inst.dmem_inst.mem[16'h1000] == 8'h00) ? "PASS" : "FAIL",
+                   dut.mem_stage_inst.dmem_inst.mem[16'h3000],
+                   dut.mem_stage_inst.dmem_inst.mem[16'h1000]);
         $finish;
       end else begin
         retired_instrs <= retired_instrs + 1;
